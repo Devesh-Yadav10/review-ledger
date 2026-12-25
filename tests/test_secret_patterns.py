@@ -238,3 +238,62 @@ def test_tracked_files_raise_nothing():
             except BriefError as exc:
                 hits.add((rel, str(exc).rsplit("(", 1)[-1].rstrip(")")))
     assert hits <= allowed
+
+
+SPLIT = "Ab1" * 3  # one part of a value; far below the length that counts on its own
+
+
+@pytest.mark.parametrize("joint", ["&", "#", "&&", "#&", ",", ";", ")", "]", "}", ">", "'"])
+@pytest.mark.parametrize("value", ["{j}{p}{p}{p}", "{p}{j}{p}{p}", "{p}{p}{p}{j}", "{p}{j}{p}{j}{p}"])
+def test_a_quoted_value_is_read_to_its_closing_quote(joint, value):
+    secret = value.format(j=joint, p=SPLIT)
+    if secret[0] in ",;)]}>":
+        pytest.skip("a value that starts like the rest of an expression is left alone")
+    secrets = SecretFilter({})
+    line = f'{{"password": "{secret}", "user": "app"}}'
+    with pytest.raises(BriefError, match="credential assignment"):
+        secrets.check(line)
+    assert secrets.text(line) == f'{{"password": "{MARK}", "user": "app"}}'
+
+
+@pytest.mark.parametrize("joint", ["&", "#", "&amp;"])
+@pytest.mark.parametrize("name", ["password=", "DB_PASSWORD = ", "api_key: ", "  token: "])
+def test_an_unquoted_value_goes_on_after_an_ampersand_or_a_hash(name, joint):
+    secrets = SecretFilter({})
+    for secret in (joint + SPLIT * 3, SPLIT + joint + SPLIT * 2, SPLIT * 3 + joint, joint.join([SPLIT] * 3)):
+        with pytest.raises(BriefError, match="credential assignment"):
+            secrets.check(f"{name}{secret}\nnext: line")
+        assert secrets.text(f"{name}{secret}\nnext: line") == f"{name}{MARK}\nnext: line"
+
+
+def test_nothing_of_a_long_value_is_left_behind_the_ampersand():
+    line = f'password="{DOTENV_VALUE}&{SPLIT}"'
+    assert SecretFilter({}).text(line) == f'password="{MARK}"'
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "GET /v1/rates?token=short&format=json2&page=3&per_page=100",
+        "https://example.com/?api_key=demo&amp;format=json2&amp;per_page=100",
+        "curl -d 'password=hunter2&username=someone&remember=1'",
+        "password=$1 && run-the-next-step-2-now",
+        "password=abc1&&run-the-next-step-2-now",
+        "secret: /run/secrets/prod/db2#password",
+        'token = "settings.api_token2#other.name"',
+        """url = "/login?token="+token1.value,other2.value""",
+        "token = 'a1', 'b2', 'c3', 'd4', 'e5', 'f6'",
+    ],
+)
+def test_query_strings_and_code_around_a_name_are_left_alone(line):
+    secrets = SecretFilter({})
+    secrets.check(line)
+    assert secrets.text(line) == line
+
+
+@pytest.mark.parametrize("unit", ["password=a&", 'password="a#', "&token=", "secret:&&", "&amp;"])
+def test_joined_values_are_checked_in_linear_time(unit):
+    secrets = SecretFilter({})
+    started = time.monotonic()
+    secrets.text("password=" + unit * 20_000)
+    assert time.monotonic() - started < 5
