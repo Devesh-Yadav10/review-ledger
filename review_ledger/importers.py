@@ -16,12 +16,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from review_ledger._security import checked_path, terminal_text
+from review_ledger._security import SecretFilter, checked_path, terminal_text
 from review_ledger.brief import _atomic_write_text
 
 _MAX_CLAIM_CHARS = 1000
-_HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL | re.IGNORECASE)
-_DETAILS_RE = re.compile(r"<details\b[^>]*>.*?</details>", re.DOTALL | re.IGNORECASE)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|$)", re.DOTALL | re.IGNORECASE)
+_DETAILS_RE = re.compile(r"<details\b[^>]*>.*?(?:</details>|$)", re.DOTALL | re.IGNORECASE)
 
 
 def load_comments(path: Path) -> list[dict[str, Any]]:
@@ -189,17 +189,20 @@ def build_document(
             listing = ", ".join(f"{login} ({n})" for login, n in counts.items())
             raise triage.FormatError(f"comments by several authors, pass --author to pick one: {listing}")
 
+    secrets = SecretFilter()
     findings: list[dict[str, Any]] = []
     files: list[str] = []
     for item in items:
         where = f"{path}: comments[{item['index']}]"
-        claim = _clean_claim(item["body"])
+        item["path"] = secrets.text(item["path"])
+        claim = secrets.text(_clean_claim(item["body"]))
         if not claim:
             raise triage.FormatError(
                 f"{where}: body is empty after removing HTML comments and details blocks"
             )
         if item["path"] not in files:
             files.append(item["path"])
+        patch = _first_suggestion(item["body"])
         findings.append(
             {
                 "finding_id": f"C{item['id']}",
@@ -207,13 +210,13 @@ def build_document(
                 "severity": severity,
                 "claim": claim,
                 "verdict": "defect",
-                "patch": _first_suggestion(item["body"]),
+                "patch": secrets.text(patch) if patch is not None else None,
             }
         )
     doc = {
         "schema": triage.FINDINGS_SCHEMA,
         "review_id": review_id,
-        "reader": items[0]["login"],
+        "reader": secrets.text(items[0]["login"]),
         "subject": {"commit": commits[0], "files": files},
         "findings": findings,
     }

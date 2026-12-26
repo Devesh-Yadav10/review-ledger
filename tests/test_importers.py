@@ -389,6 +389,44 @@ def test_output_is_accepted_by_triage_check(tmp_path: Path, capsys: pytest.Captu
     assert rc == 0
 
 
+def test_secret_in_claim_is_redacted_and_record_loads(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A credential in the claim is redacted so the saved record passes `triage check`."""
+    fake_key = "sk-" + "ant-" + "Ab1-" * 10
+    body = f"Please rotate this key: {fake_key}. Also fix it."
+    rc, out, _ = import_run(tmp_path, capsys, write_comments(tmp_path, [comment(1, body=body)]))
+    assert rc == 0
+    doc = read_doc(out)
+    claim = doc["findings"][0]["claim"]
+    assert "sk-" not in claim
+    assert "[REDACTED]" in claim
+    assert "Also fix it." in claim
+    assert cli.main(["triage", "check", str(out)]) == 0
+
+
+def test_secret_in_patch_is_redacted(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A credential inside a suggestion block is redacted too."""
+    fake_token = "xox" + "b-" + "1" * 11 + "-" + "2" * 12 + "-" + "Ab" * 12
+    body = f'```suggestion\n+ token = "{fake_token}"\n```' 
+    rc, out, _ = import_run(tmp_path, capsys, write_comments(tmp_path, [comment(1, body=body)]))
+    assert rc == 0
+    patch = read_doc(out)["findings"][0]["patch"]
+    assert "xox" not in patch
+    assert "[REDACTED]" in patch
+
+
+def test_unmatched_openers_are_stripped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """An unmatched <!-- or <details> opener is removed, leaving the claim as text."""
+    body = "Real claim. <!-- never closed and <details> never closed either"
+    rc, out, _ = import_run(tmp_path, capsys, write_comments(tmp_path, [comment(1, body=body)]))
+    assert rc == 0
+    claim = read_doc(out)["findings"][0]["claim"]
+    assert "Real claim." in claim
+    assert "<details" not in claim
+    assert "<!--" not in claim
+
+
 def test_readme_example_exists() -> None:
     readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
     assert "triage import-comments" in readme

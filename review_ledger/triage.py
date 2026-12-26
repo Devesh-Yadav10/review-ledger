@@ -1067,7 +1067,8 @@ def export_schemas(which: str = "all", *, legacy: bool = False) -> dict[str, Any
 
 
 def register_subparsers(subparsers: argparse._SubParsersAction[argparse.ArgumentParser]) -> None:
-    """Attach ``check``, ``extract``, ``triage``, ``scan``, ``answer``, ``schema`` and ``comment``."""
+    """Attach ``check``, ``extract``, ``triage``, ``scan``, ``answer``, ``schema``,
+    ``comment`` and ``import-comments``."""
     p_check = subparsers.add_parser("check", help="validate one or more findings/checks records")
     p_check.add_argument("paths", nargs="+", type=Path)
 
