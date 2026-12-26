@@ -354,7 +354,7 @@ def _git_file(
     blob = entry.split(b" ", 2)[2].split(b"\t", 1)[0].decode("ascii")
     if checkout and path.is_file() and not path.is_symlink():
         # Git converts on "git add", so an equal ID means unchanged whatever the line endings on disk.
-        same = _git(root, ["hash-object", f"--path={rel}", "--", str(path)], deadline)
+        same = _git(root, ["hash-object", f"--path={rel}", "--", os.path.abspath(path)], deadline)
         if same is not None and same.decode("ascii").strip() == blob:
             return path.read_bytes()
     return _git(root, ["cat-file", "blob", blob], deadline)
@@ -1738,7 +1738,9 @@ def run_queue(
                     probe_out = checked_path(answers / f"{brief.stem}.md", answers, output=True)
                     if probe_out.is_file() and probe_out.stat().st_size > 0:
                         continue
-                    if baseline and _git_file(root, baseline, brief, deadline) == brief_bytes:
+                    if baseline and _git_file(
+                        root, baseline, brief, deadline, checkout=revision is None
+                    ) == brief_bytes:
                         continue
                     if not allow_send(active_provider):
                         continue

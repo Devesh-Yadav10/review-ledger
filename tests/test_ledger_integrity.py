@@ -298,6 +298,37 @@ def test_git_dedup_skips_lf_brief_written_on_an_autocrlf_machine(
     assert not sent
 
 
+def test_git_dedup_skips_unchanged_crlf_probe_brief(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    put(source / "reviews/queue/briefs/P1.md", "---\nmode: probe\n---\n")
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], check=True, capture_output=True)
+
+    git("-C", str(source), "init", "-q", "-b", "main")
+    git("-C", str(source), "add", "-A")
+    git("-C", str(source), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-qm", "one")
+    clone = tmp_path / "clone"
+    git("clone", "-q", "-c", "core.autocrlf=true", str(source), str(clone))
+    assert b"\r\n" in (clone / "reviews/queue/briefs/P1.md").read_bytes()
+    sent: list[str] = []
+    monkeypatch.setattr(brief, "run_probe", lambda *a, **k: sent.append("probe") or 0)
+    assert run(clone, skip_same_as="HEAD") == 0
+    assert not sent
+
+
+def test_git_dedup_works_with_a_relative_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clone, _ = crlf_clone(tmp_path, monkeypatch, [RESPONSE])
+    monkeypatch.chdir(tmp_path)
+    data = brief._git_file(Path("clone"), "HEAD", Path("clone/data/a.txt"), None, checkout=True)
+    assert data == (clone / "data/a.txt").read_bytes()
+
+
 def test_git_dedup_uses_attachments_and_effective_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
