@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from review_ledger import pr_comment
+from review_ledger import importers, pr_comment
 from review_ledger._sarif import render_sarif
 from review_ledger._security import SecretFilter, checked_path, terminal_text
 from review_ledger.brief import _atomic_write_text, _git_file, _revision_files, _verify_git_ref
@@ -1136,6 +1136,7 @@ def register_subparsers(subparsers: argparse._SubParsersAction[argparse.Argument
     )
     p_scan.add_argument("--generated", action="store_true", help="strictly validate records by filename ID")
     pr_comment.register_subparser(subparsers)
+    importers.register_subparser(subparsers)
     for command in (p_check, p_extract, p_triage, p_scan, p_answer, p_schema):
         command.add_argument("--legacy", action="store_true", help="allow unbound historical checks records")
 
@@ -1176,6 +1177,8 @@ def dispatch(args: argparse.Namespace) -> int:
     cmd = args.triage_cmd
     if cmd == "comment":
         return pr_comment.dispatch(args)
+    if cmd == "import-comments":
+        return importers.dispatch(args)
     if cmd == "scan":
         if args.revision and args.known:
             print("error: revision scans do not use a workspace allowlist", file=sys.stderr)
