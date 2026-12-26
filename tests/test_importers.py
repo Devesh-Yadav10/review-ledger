@@ -293,6 +293,45 @@ def test_commit_picks_nothing_stops(tmp_path: Path, capsys: pytest.CaptureFixtur
     assert not (tmp_path / "out.json").exists()
 
 
+def test_author_and_commit_without_match_names_both(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The author has comments, only not on the commit that was asked for."""
+    comments = [comment(1, login="alice"), comment(2, login="bob", commit=_COMMIT2)]
+    rc = cli.main(
+        [
+            "triage", "import-comments", str(write_comments(tmp_path, comments)),
+            "--id", "REV-1", "--author", "alice", "--commit", _COMMIT2[:10],
+            "-o", str(tmp_path / "out.json"),
+        ]
+    )
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "alice" in err
+    assert _COMMIT2[:10] in err
+    assert not (tmp_path / "out.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("pages", "index"),
+    [
+        ([[comment(1), comment(2), "x"]], 2),
+        ([[comment(1), comment(2)], [comment(3), "x"]], 3),
+    ],
+)
+def test_non_object_comment_is_named_by_its_index(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], pages: list[list], index: int
+) -> None:
+    """The index counts from the start of the file, across pages."""
+    comments_file = tmp_path / "comments.json"
+    comments_file.write_text("\n".join(json.dumps(page) for page in pages), encoding="utf-8")
+    rc = cli.main(
+        ["triage", "import-comments", str(comments_file), "--id", "REV-1", "-o", str(tmp_path / "out.json")]
+    )
+    assert rc == 1
+    assert f"comment {index} is not an object" in capsys.readouterr().err
+
+
 def test_existing_output_is_not_overwritten(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     comments_file = write_comments(tmp_path, [comment(1)])
     out = tmp_path / "out.json"

@@ -50,9 +50,9 @@ def load_comments(path: Path) -> list[dict[str, Any]]:
             raise triage.FormatError(
                 f"{path}: expected a JSON list of comments at character {idx}, got {type(obj).__name__}"
             )
-        for i, comment in enumerate(obj):
+        for comment in obj:
             if not isinstance(comment, dict):
-                raise triage.FormatError(f"{path}: comment {len(comments) + i} is not an object")
+                raise triage.FormatError(f"{path}: comment {len(comments)} is not an object")
             comments.append(comment)
         idx = end
     return comments
@@ -163,6 +163,8 @@ def build_document(
             continue
         items.append(item)
     if not items:
+        if author is not None and commit is not None:
+            raise triage.FormatError(f"no comments by author {author!r} on commit {commit!r}")
         if author is not None:
             raise triage.FormatError(f"no comments by author {author!r}")
         if commit is not None:
