@@ -13,6 +13,8 @@ import unittest
 from pathlib import Path
 
 from review_ledger import triage
+from review_ledger._security import SecretFilter
+from review_ledger.providers import BriefError
 
 FINDINGS = {
     "schema": "review-findings/1",
@@ -92,6 +94,50 @@ def record(doc: dict, prose: str = "Answer text.\n") -> str:
 class ValidateTests(unittest.TestCase):
     """Schema validation for review-findings/1 and review-checks/1."""
 
+    def test_checks_require_findings_digest_by_default(self) -> None:
+        """All four entry points must require an explicit legacy opt-in."""
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "CHK-17.json"
+            path.write_text(json.dumps(CHECKS), encoding="utf-8")
+            with self.assertRaisesRegex(triage.FormatError, "findings_sha256"):
+                triage.validate(CHECKS)
+            with self.assertRaisesRegex(triage.FormatError, "findings_sha256"):
+                triage.load(path)
+            with self.assertRaisesRegex(triage.FormatError, "findings_sha256"):
+                triage.expect_answer(path, "CHK-17")
+            with self.assertRaisesRegex(triage.FormatError, "findings_sha256"):
+                triage.triage(FINDINGS, "0" * 64, CHECKS)
+
+    def test_secret_check_after_json_decoding(self) -> None:
+        """Only the decoded content contains the synthetic database URL."""
+        doc = copy.deepcopy(FINDINGS)
+        doc["findings"][0]["claim"] = "postgres://app:" + "Zq9" * 4 + "@db.internal/app"
+        with tempfile.TemporaryDirectory() as d:
+            for suffix, text in ((".json", json.dumps(doc)), (".md", record(doc))):
+                with self.subTest(suffix=suffix):
+                    raw = text.replace("postgres:", r"postgres\u003a")
+                    SecretFilter().check(raw)
+                    path = Path(d) / ("REV-9" + suffix)
+                    path.write_text(raw, encoding="utf-8")
+                    with self.assertRaisesRegex(BriefError, "password in a URL"):
+                        triage.load(path)
+
+    def test_answer_commit_prefix_must_be_long_enough(self) -> None:
+        """Even a matching prefix can be too short."""
+        doc = copy.deepcopy(FINDINGS)
+        doc["subject"]["commit"] = "d069"
+        with tempfile.TemporaryDirectory() as d:
+            path = Path(d) / "REV-9.json"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            with self.assertRaisesRegex(triage.FormatError, "subject commit"):
+                triage.expect_answer(path, "REV-9", commit="d069a6f")
+
+    def test_single_line_range_is_valid(self) -> None:
+        """An inclusive range may start and end on the same line."""
+        doc = copy.deepcopy(FINDINGS)
+        doc["findings"][1]["file_line"] = "src/x.py:4-4"
+        self.assertEqual(triage.validate(doc), "review-findings/1")
+
     def test_good_objects(self) -> None:
         self.assertEqual(triage.validate(FINDINGS), "review-findings/1")
         self.assertEqual(triage.validate(CHECKS, legacy=True), "review-checks/1")
@@ -136,6 +182,40 @@ class ValidateTests(unittest.TestCase):
             with self.assertRaises(triage.FormatError):
                 triage.validate(bad)
 
+    def test_broken_record_errors_name_location(self) -> None:
+        def missing_subject(doc: dict) -> None:
+            del doc["subject"]
+
+        def missing_second_finding_id(doc: dict) -> None:
+            del doc["findings"][1]["finding_id"]
+
+        def duplicate_finding_id(doc: dict) -> None:
+            doc["findings"][1]["finding_id"] = "REV-9-F1"
+
+        def missing_second_check_id(doc: dict) -> None:
+            del doc["checks"][1]["finding_id"]
+
+        def missing_new_finding_id(doc: dict) -> None:
+            del doc["new_findings"][0]["finding_id"]
+
+        def typo_key(doc: dict) -> None:
+            doc["findings"][0]["sevrity"] = doc["findings"][0].pop("severity")
+
+        cases = [
+            ("missing subject", FINDINGS, False, missing_subject, r"^top:"),
+            ("missing findings[1] id", FINDINGS, False, missing_second_finding_id, r"^findings\[1\]:"),
+            ("duplicate finding_id", FINDINGS, False, duplicate_finding_id, r"^findings:"),
+            ("missing checks[1] id", CHECKS, True, missing_second_check_id, r"^checks\[1\]:"),
+            ("missing new_findings[0] id", CHECKS, True, missing_new_finding_id, r"^new_findings\[0\]:"),
+            ("unknown key typo", FINDINGS, False, typo_key, r"'sevrity'"),
+        ]
+        for label, base, legacy, mutate, pattern in cases:
+            with self.subTest(label=label):
+                doc = copy.deepcopy(base)
+                mutate(doc)
+                with self.assertRaisesRegex(triage.FormatError, pattern):
+                    triage.validate(doc, legacy=legacy)
+
 
 class LoadAndFenceTests(unittest.TestCase):
     """Loading Markdown and JSON records and robust fenced-block parsing."""
@@ -146,7 +226,7 @@ class LoadAndFenceTests(unittest.TestCase):
             older = copy.deepcopy(FINDINGS)
             older["findings"] = older["findings"][:1]
             text = record(older, "First try.\n```json\n{not json\n```\n") + record(FINDINGS)
-            p.write_text(text, encoding="utf-8")
+            p.write_text(text, encoding="utf-8", newline="\n")
             doc, sha = triage.load(p)
             self.assertEqual(len(doc["findings"]), 4)
             self.assertEqual(sha, hashlib.sha256(text.encode()).hexdigest())
@@ -291,7 +371,45 @@ class TriageLogicTests(unittest.TestCase):
     def test_unknown_check_ids_are_listed(self) -> None:
         c = copy.deepcopy(CHECKS)
         c["checks"].append({"finding_id": "REV-9-F9", "verdict": "agree", "reason": "?"})
-        self.assertEqual(triage.triage(FINDINGS, "0" * 64, c, legacy=True)["unknown_check_ids"], ["REV-9-F9"])
+        c["checks"].append({"finding_id": "REV-9-F8", "verdict": "agree", "reason": "?"})
+        report = triage.triage(FINDINGS, "0" * 64, c, legacy=True)
+        self.assertEqual(report["unknown_check_ids"], ["REV-9-F8", "REV-9-F9"])
+        self.assertIn(
+            "- Checks of ids the review does not have: REV-9-F8, REV-9-F9", triage.render_md(report)
+        )
+
+    def test_markdown_names_every_random_pick(self) -> None:
+        report = triage.triage(FINDINGS, "a" * 64, CHECKS, legacy=True)
+        report["random_pick"] = 1
+        report["random_picks"] = [1, 3]
+        self.assertIn("- Random spot-check: finding 1, 3 of 4", triage.render_md(report))
+
+    def test_markdown_labels_legacy_record_without_digest(self) -> None:
+        self.assertIn("(legacy record without a findings digest)", triage.render_md(self.t))
+        checks = copy.deepcopy(CHECKS)
+        checks["findings_sha256"] = "a" * 64
+        checks["subject_commit"] = FINDINGS["subject"]["commit"]
+        bound = triage.triage(FINDINGS, "a" * 64, checks, checks_sha="b" * 64)
+        self.assertNotIn("legacy record without a findings digest", triage.render_md(bound))
+
+    def test_checker_file_line_is_preserved(self) -> None:
+        lines = {row["finding_id"]: row["check_file_line"] for row in self.t["rows"]}
+        self.assertEqual(
+            lines,
+            {
+                "REV-9-F1": "docs/design-draft.md:120",
+                "REV-9-F2": "",
+                "REV-9-F3": "",
+                "REV-9-F4": "",
+            },
+        )
+
+    def test_escalation_severities_follow_severity_order(self) -> None:
+        report = triage.triage(
+            FINDINGS, "a" * 64, CHECKS, legacy=True,
+            escalation_severities={"low", "critical", "medium", "info", "high"},
+        )
+        self.assertEqual(report["escalation_severities"], ["critical", "high", "medium", "low", "info"])
 
     def test_markdown_escapes_pipes_and_lists_sections(self) -> None:
         md = triage.render_md(triage.triage(FINDINGS, "0" * 64, CHECKS, legacy=True, sample_size=0))
@@ -435,7 +553,7 @@ class ScanTests(unittest.TestCase):
 
     def test_known_invalid_record_is_reported_not_failed(self) -> None:
         with tempfile.TemporaryDirectory() as d:
-            root = Path(d)
+            root = Path(d).resolve()  # the tool prints resolved paths
             broken = copy.deepcopy(FINDINGS)
             del broken["reader"]
             rec = root / "REV-12.md"
