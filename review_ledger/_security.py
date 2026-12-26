@@ -78,7 +78,7 @@ _JOINED_RUN = _joined_run(_NEXT_COMMAND)
 # After ``name=`` the next parameter of a query string ends it too: "?token=...&page=2". Only a name that is
 # written like one counts, since a base64 value can hold "&t2Np7=" as well.
 _QUERY_RUN = _joined_run(
-    _NEXT_COMMAND + r"|(?:[a-z_][a-z_.-]*[0-9]{0,2}[a-z_.-]*|[A-Z][A-Z0-9_]*|[a-z]+(?:[A-Z][a-z0-9]+)+)="
+    _NEXT_COMMAND + r"|(?:[a-z_][a-z_.-]*(?:[0-9]{1,2}[a-z_.-]*)?|[A-Z][A-Z0-9_]*|[a-z]+(?:[A-Z][a-z0-9]+)+)="
 )
 _JOINTS = re.compile(r"[\"'#,;&)\]}>]+")
 _URL_PASSWORD = re.compile(

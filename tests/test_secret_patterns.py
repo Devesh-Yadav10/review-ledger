@@ -348,3 +348,13 @@ def test_joined_values_are_checked_in_linear_time(unit):
     started = time.monotonic()
     secrets.text("password=" + unit * 20_000)
     assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize("name", ["password=", "?token=", "DB_PASSWORD=", "password: "])
+@pytest.mark.parametrize("unit", ["a", "_", ".", "a1", "aB", "A_"])
+def test_one_long_run_after_an_ampersand_is_checked_in_linear_time(name, unit):
+    secrets = SecretFilter({})
+    started = time.monotonic()
+    for joint in ("&", "&&", "&amp;"):
+        secrets.text(f"{name}x{joint}" + unit * 100_000)
+    assert time.monotonic() - started < 5
