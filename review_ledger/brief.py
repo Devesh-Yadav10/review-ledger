@@ -927,7 +927,16 @@ def same_as(root: Path, path: Path, ref: str) -> bool:
         timeout=60,
         check=False,
     )
-    return current.returncode == 0 and current.stdout.strip() == stored.stdout.strip()
+    if current.returncode == 0 and current.stdout.strip() == stored.stdout.strip():
+        return True
+    # hash-object does not read the index, so it converts a file that is stored with CRLF.
+    blob = subprocess.run(
+        ["git", "-C", str(resolved_root), "cat-file", "blob", stored.stdout.decode("ascii").strip()],
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    return blob.returncode == 0 and blob.stdout == resolved_path.read_bytes()
 
 
 def header(fields: dict[str, Any]) -> str:

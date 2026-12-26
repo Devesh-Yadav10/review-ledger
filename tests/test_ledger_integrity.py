@@ -329,6 +329,26 @@ def test_git_dedup_works_with_a_relative_root(
     assert data == (clone / "data/a.txt").read_bytes()
 
 
+@pytest.mark.parametrize("autocrlf", ["true", "input", "false"])
+def test_same_as_keeps_a_file_stored_with_crlf_unchanged(tmp_path: Path, autocrlf: str) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    stored = tmp_path / "crlf.txt"
+    stored.write_bytes(b"one\r\ntwo\r\n")
+    mixed = tmp_path / "mixed.txt"
+    mixed.write_bytes(b"one\r\ntwo\n")
+    git("init", "-q", "-b", "main")
+    git("config", "core.autocrlf", "false")
+    git("add", "-A")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "one")
+    git("config", "core.autocrlf", autocrlf)
+    assert brief.same_as(tmp_path, stored, "HEAD")
+    assert brief.same_as(tmp_path, mixed, "HEAD")
+    stored.write_bytes(b"one\r\nthree\r\n")
+    assert not brief.same_as(tmp_path, stored, "HEAD")
+
+
 def test_git_dedup_uses_attachments_and_effective_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
