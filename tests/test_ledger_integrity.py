@@ -270,6 +270,34 @@ def test_unchanged_crlf_checkout_is_not_reported_dirty(
     assert "workspace_dirty: false" in (clone / "reviews/queue/answers/T1.md").read_text()
 
 
+def test_git_dedup_skips_crlf_checkout_with_revision_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # --revision sends the stored blobs, so --skip-same-as compares stored bytes with stored bytes.
+    clone, sent = crlf_clone(tmp_path, monkeypatch, [RESPONSE])
+    assert run(clone, revision="HEAD", skip_same_as="HEAD") == 0
+    assert not sent
+
+
+def test_git_dedup_skips_lf_brief_written_on_an_autocrlf_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A brief written locally keeps its LF bytes after "git add": Git calls it unchanged, so it is skipped.
+    _, sent = offline_queue(tmp_path, monkeypatch, [RESPONSE])
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "core.autocrlf", "true")
+    git("add", "-A")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "one")
+    assert b"\r\n" not in (tmp_path / "reviews/queue/briefs/T1.md").read_bytes()
+    assert brief.same_as(tmp_path, tmp_path / "reviews/queue/briefs/T1.md", "HEAD")
+    assert run(tmp_path, skip_same_as="HEAD") == 0
+    assert not sent
+
+
 def test_git_dedup_uses_attachments_and_effective_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
