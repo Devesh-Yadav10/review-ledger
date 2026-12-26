@@ -416,15 +416,14 @@ def test_secret_in_patch_is_redacted(tmp_path: Path, capsys: pytest.CaptureFixtu
     assert "[REDACTED]" in patch
 
 
-def test_unmatched_openers_are_stripped(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """An unmatched <!-- or <details> opener is removed, leaving the claim as text."""
-    body = "Real claim. <!-- never closed and <details> never closed either"
+@pytest.mark.parametrize("opener", ["<!--", "<details>", "<details open>"])
+def test_unmatched_opener_is_removed_and_the_text_after_it_kept(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], opener: str
+) -> None:
+    body = f"{opener} The index\nis wrong."
     rc, out, _ = import_run(tmp_path, capsys, write_comments(tmp_path, [comment(1, body=body)]))
     assert rc == 0
-    claim = read_doc(out)["findings"][0]["claim"]
-    assert "Real claim." in claim
-    assert "<details" not in claim
-    assert "<!--" not in claim
+    assert read_doc(out)["findings"][0]["claim"] == "The index is wrong."
 
 
 def test_readme_example_exists() -> None:

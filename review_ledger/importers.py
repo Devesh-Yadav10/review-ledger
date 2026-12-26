@@ -20,8 +20,8 @@ from review_ledger._security import SecretFilter, checked_path, terminal_text
 from review_ledger.brief import _atomic_write_text
 
 _MAX_CLAIM_CHARS = 1000
-_HTML_COMMENT_RE = re.compile(r"<!--.*?(?:-->|$)", re.DOTALL | re.IGNORECASE)
-_DETAILS_RE = re.compile(r"<details\b[^>]*>.*?(?:</details>|$)", re.DOTALL | re.IGNORECASE)
+_HTML_COMMENT_RE = re.compile(r"<!--.*?-->|<!--", re.DOTALL | re.IGNORECASE)
+_DETAILS_RE = re.compile(r"<details\b[^>]*>.*?</details>|<details\b[^>]*>", re.DOTALL | re.IGNORECASE)
 
 
 def load_comments(path: Path) -> list[dict[str, Any]]:
