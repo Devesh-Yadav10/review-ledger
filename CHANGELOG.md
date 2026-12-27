@@ -2,6 +2,26 @@
 
 ## Unreleased
 
+## 0.5.0 (2026-12-27)
+
+Credentials with `&` or `#` in them are found before anything is sent to a provider, and you can keep what you decided about each finding. Two things to know before you upgrade:
+
+- **A brief that was sent before can now be refused**, with exit code `2`, when an attachment holds such a value. `triage check`, `triage scan` and `triage triage` use the same check and end with exit code `1` for a record that quotes one.
+- `triage scan` now also reads `.json` files with the schema `review-decisions/1`, and `--summary-json` has the new key `decisions_records`.
+
+The formats `review-findings/1` and `review-checks/1` stay the same.
+
+- Security: a credential with `&` or `#` in it is now refused before sending and redacted whole, also when it stands at the start or the end. Before, the check read only up to that character, so such a value could reach the provider and the saved records. Inside quotes the value is now read to the closing quote, also past `,`, `;` and closing brackets. If you attached files with such values with 0.4.0 or earlier, change those credentials. The check still goes by patterns and does not find every credential. After a name it does not recognize:
+  - values with a space, `!`, `$`, `@`, `:`, `*` or other characters that are not letters, digits or `_ + . / = - & #`, unless 20 or more characters stand before the first of them;
+  - a quoted value that starts with `,`, `;` or a closing bracket, when an odd number of the same quotes stands before it on the line, as after the apostrophe in "don't";
+  - values of fewer than 20 characters, or without a letter or a digit;
+  - without quotes, what follows `&` in a value after a name in small letters, such as `password=`, when it looks like the next parameter of an address (`&page=`), and what follows `&&` when it looks like a command. After a name in capitals, such as `DB_PASSWORD=`, only the second one holds;
+  - values between escaped quotes, as in `\"password\": \"...\"` inside a JSON string.
+- `review-ledger triage decide FINDINGS FINDING_ID DECISION --by NAME` writes down whether a finding was right, in a `review-decisions/1` record beside the findings. Nothing is overwritten, and the newest decision counts. `triage check`, `triage scan` and `triage schema` know the record ([#96](https://github.com/javadzareei/review-ledger/issues/96), first part).
+- `brief run --skip-same-as` treats a file as unchanged when Git does, so checkouts with CRLF line endings and briefs written with `core.autocrlf=true` are no longer sent, and paid for, again ([#101](https://github.com/javadzareei/review-ledger/issues/101), by [@BlackYuriJDU](https://github.com/BlackYuriJDU)).
+- `brief new` refuses a symlinked answers folder before it writes anything. Before, it wrote briefs that `brief run` then refused.
+- The offline quickstart works after a normal clone on Windows, and the README says how to keep line endings in your own repository.
+
 ## 0.4.0 (2026-12-24)
 
 Many more kinds of keys and passwords are found before anything is sent to a provider, and a workflow can post its triage summary on the pull request. Two things to know before you upgrade:

@@ -259,7 +259,7 @@ reviewed revision until you commit them; use `--output-dir` to keep them in a se
 
 **What ties the two records together:** the checks record copies the SHA-256 of the exact findings file from its attachment header into `findings_sha256`, and the findings' `subject.commit` into `subject_commit`. `triage` refuses a pair that does not match.
 
-**Keep what you decided:** after you have read a finding, write down whether it was right.
+**Keep what you decided** (new in 0.5.0): after you have read a finding, write down whether it was right.
 
 ```bash
 review-ledger triage decide reviews/queue/answers/REV-001.md REV-001-F1 accepted --by Ada --evidence a1b2c3d
