@@ -55,6 +55,8 @@ Maintainer: [@javadzareei](https://github.com/javadzareei)
   - [#113](https://github.com/javadzareei/review-ledger/pull/113) Make nine tests work on Windows
   - [#114](https://github.com/javadzareei/review-ledger/pull/114) Test review record validation defaults and boundary cases
   - [#115](https://github.com/javadzareei/review-ledger/pull/115) Clarify review record integrity and prompt injection risks
+- [@BlackYuriJDU](https://github.com/BlackYuriJDU)
+  - [#102](https://github.com/javadzareei/review-ledger/pull/102) Compare --skip-same-as inputs with their Git checkout, so CRLF checkouts match
 
 ## Issues and reviews
 
