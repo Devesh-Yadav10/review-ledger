@@ -45,7 +45,7 @@ Instead of trusting one AI review or reading every line of every model response,
    - Writes the two briefs of a review and its attachment policy from file names (`brief new`), offline.
    - Queues Markdown review prompt files (**briefs**) with a `---`-delimited metadata header (**front matter**) under `<queue>/briefs/<ID>.md` (default queue `reviews/queue`). Any unanswered brief waiting in `<queue>/briefs/` (no matching `<queue>/answers/<ID>.md`) is a **due brief**.
    - Attaches listed repository files with 1-based line numbers and SHA-256 provenance while blocking path traversal (`..`), symbolic links, non-UTF-8 files, and sensitive path patterns (case-insensitive `.env`, `secrets/`, `*.key`, `*.pem`, and `.git` directories or worktree/submodule pointer files).
-   - Sends due briefs through a pluggable provider transport (Gemini REST and Grok/xAI Responses API included) with model fallback chains, a **wall-clock run budget** (overall time limit for a `brief run` invocation, default `40` minutes), **Git-ref deduplication (`--skip-same-as`)** (verifies the ref exists and compares fingerprints of the brief bytes, attachment bytes, and effective provider settings against a resolved Git revision such as `origin/main`), advisory queue locking to prevent duplicate sends across concurrent runs, and exit code `3` when time runs out or the API stays overloaded (`"service_busy": true` in `<ID>.failed.json`).
+   - Sends due briefs through a pluggable provider transport (Gemini REST and Grok/xAI Responses API included) with model fallback chains, a **wall-clock run budget** (overall time limit for a `brief run` invocation, default `40` minutes), **Git-ref deduplication (`--skip-same-as`)** (verifies the ref exists and compares fingerprints of the brief bytes, attachment bytes, and effective provider settings against a resolved Git revision such as `origin/main`, where a file that Git calls unchanged counts as the same, so a checkout with `core.autocrlf` line endings still matches), advisory queue locking to prevent duplicate sends across concurrent runs, and exit code `3` when time runs out or the API stays overloaded (`"service_busy": true` in `<ID>.failed.json`).
    - Stores each answer-mode provider attempt under `<queue>/answers/.runs/<ID>/<fingerprint>/`. A manifest binds the winning raw response and rendered Markdown. An interrupted render can resume from the stored response.
    - Supports a capability `probe` mode to list accessible models and test plain text and code-execution support.
 
@@ -73,7 +73,7 @@ Instead of trusting one AI review or reading every line of every model response,
   the stored ones back with `git checkout HEAD -- FILE`.
 
   Git for Windows changes line endings on checkout by default. Changed bytes have another SHA-256, so records stop
-  matching each other and `--skip-same-as` sends an unchanged brief again. `reviews/` stands for the folder that holds
+  matching each other. `reviews/` stands for the folder that holds
   your queue and your records: Git then leaves their bytes alone, also when a file was saved with Windows line endings.
 
 ## Installation

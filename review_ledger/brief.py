@@ -334,7 +334,16 @@ def _verify_git_ref(root: Path, ref: str, deadline: float | None = None) -> str:
     return sha.decode("ascii").strip()
 
 
-def _git_file(root: Path, revision: str, path: Path, deadline: float | None) -> bytes | None:
+def _git_file(
+    root: Path, revision: str, path: Path, deadline: float | None, *, checkout: bool = False,
+) -> bytes | None:
+    """Return the bytes of ``path`` at ``revision``, or ``None`` when it is not a regular file there.
+
+    With ``checkout``, a working tree file that Git calls unchanged (``git hash-object --path``
+    gives the stored blob's ID, so ``core.autocrlf``, ``.gitattributes`` and filters are applied as
+    on ``git add``) is returned as it is on disk, whatever its line endings. Otherwise the stored
+    blob is returned.
+    """
     try:
         rel = Path(os.path.abspath(path)).relative_to(root.resolve()).as_posix()
     except ValueError:
@@ -343,6 +352,11 @@ def _git_file(root: Path, revision: str, path: Path, deadline: float | None) -> 
     if not entry or not entry.startswith((b"100644 blob ", b"100755 blob ")):
         return None
     blob = entry.split(b" ", 2)[2].split(b"\t", 1)[0].decode("ascii")
+    if checkout and path.is_file() and not path.is_symlink():
+        # Git converts on "git add", so an equal ID means unchanged whatever the line endings on disk.
+        same = _git(root, ["hash-object", f"--path={rel}", "--", os.path.abspath(path)], deadline)
+        if same is not None and same.decode("ascii").strip() == blob:
+            return path.read_bytes()
     return _git(root, ["cat-file", "blob", blob], deadline)
 
 
@@ -680,11 +694,12 @@ def attachments(
     root: Path, paths: list[str], max_chars: int, *,
     revision: str | None = None, deadline: float | None = None,
     approved: frozenset[str] | None = None, secrets: SecretFilter | None = None,
-    extra_deny: Sequence[re.Pattern[str]] = (),
+    extra_deny: Sequence[re.Pattern[str]] = (), checkout: bool = False,
 ) -> tuple[str, list[dict[str, Any]]]:
     """Read repository files to attach, adding line numbers and SHA-256 provenance records.
 
     ``extra_deny`` patterns refuse paths in addition to the built-in ``DENY_ATTACH`` list.
+    With ``revision`` and ``checkout``, a file that Git calls unchanged is read from disk (see ``_git_file``).
     """
     resolved_root = root.resolve()
     blocks: list[str] = []
@@ -702,7 +717,7 @@ def attachments(
                 "outside the repository and pass that file with --policy"
             )
         if revision is not None:
-            data = _git_file(root, revision, root / rel, deadline)
+            data = _git_file(root, revision, root / rel, deadline, checkout=checkout)
             if data is None:
                 raise BriefError(f"attach path is not a regular file at the selected revision: {rel!r}")
         else:
@@ -885,7 +900,11 @@ def due_briefs(queue: Path, only: str | None, *, include_answered: bool = False)
 
 
 def same_as(root: Path, path: Path, ref: str) -> bool:
-    """Return ``True`` when ``path`` is byte-for-byte identical to the copy at Git ``ref``."""
+    """Return ``True`` when Git calls ``path`` unchanged from its copy at ``ref``.
+
+    The file counts as the same when ``git hash-object --path`` gives the ID of the stored blob, so a
+    checkout with other line endings (``core.autocrlf``, ``.gitattributes``) still matches.
+    """
     if path.is_symlink() or not path.is_file():
         return False
     resolved_root = root.resolve()
@@ -893,13 +912,31 @@ def same_as(root: Path, path: Path, ref: str) -> bool:
     if not resolved_path.is_relative_to(resolved_root):
         return False
     rel = resolved_path.relative_to(resolved_root).as_posix()
-    proc = subprocess.run(
-        ["git", "-C", str(resolved_root), "show", "--end-of-options", f"{ref}:{rel}"],
+    stored = subprocess.run(
+        ["git", "-C", str(resolved_root), "rev-parse", "--verify", "--quiet",
+         "--end-of-options", f"{ref}:{rel}"],
         capture_output=True,
         timeout=60,
         check=False,
     )
-    return proc.returncode == 0 and proc.stdout == resolved_path.read_bytes()
+    if stored.returncode != 0:
+        return False
+    current = subprocess.run(
+        ["git", "-C", str(resolved_root), "hash-object", f"--path={rel}", "--", str(resolved_path)],
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    if current.returncode == 0 and current.stdout.strip() == stored.stdout.strip():
+        return True
+    # hash-object does not read the index, so it converts a file that is stored with CRLF.
+    blob = subprocess.run(
+        ["git", "-C", str(resolved_root), "cat-file", "blob", stored.stdout.decode("ascii").strip()],
+        capture_output=True,
+        timeout=60,
+        check=False,
+    )
+    return blob.returncode == 0 and blob.stdout == resolved_path.read_bytes()
 
 
 def header(fields: dict[str, Any]) -> str:
@@ -1496,12 +1533,12 @@ def _baseline_fingerprint(
     root: Path, brief: Path, revision: str, config_path: Path, explicit_config: bool,
     cli_provider: str | None, cli_model: str | None, provider: Provider | None,
     environ: Mapping[str, str], deadline: float,
-    policy_provider: str | None = None,
+    policy_provider: str | None = None, checkout: bool = False,
 ) -> str | None:
-    raw = _git_file(root, revision, brief, deadline)
+    raw = _git_file(root, revision, brief, deadline, checkout=checkout)
     if raw is None:
         return None
-    config_raw = _git_file(root, revision, config_path, deadline)
+    config_raw = _git_file(root, revision, config_path, deadline, checkout=checkout)
     if explicit_config and config_raw is None:
         return None
     try:
@@ -1515,7 +1552,7 @@ def _baseline_fingerprint(
         _, maximum, _, settings = _model_settings(meta, active, cli_model, config, environ)
         _, records = attachments(
             root, meta.get("attach", []), maximum, revision=revision, deadline=deadline,
-            extra_deny=config.get("extra_deny_attach", ()),
+            extra_deny=config.get("extra_deny_attach", ()), checkout=checkout,
         )
     except (BriefError, UnicodeDecodeError):
         return None
@@ -1710,7 +1747,9 @@ def run_queue(
                     probe_out = checked_path(answers / f"{brief.stem}.md", answers, output=True)
                     if probe_out.is_file() and probe_out.stat().st_size > 0:
                         continue
-                    if baseline and _git_file(root, baseline, brief, deadline) == brief_bytes:
+                    if baseline and _git_file(
+                        root, baseline, brief, deadline, checkout=revision is None
+                    ) == brief_bytes:
                         continue
                     if not allow_send(active_provider):
                         continue
@@ -1735,6 +1774,8 @@ def run_queue(
                             root, brief, ref, cfg,
                             config_path is not None, provider_name, model, provider, env, deadline,
                             policy_provider=policy_provider,
+                            # A run with --revision sends stored bytes, so it compares stored bytes.
+                            checkout=revision is None,
                         )
                         for ref in dict.fromkeys((baseline, workspace_base)) if ref is not None
                     }
