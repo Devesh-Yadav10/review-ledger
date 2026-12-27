@@ -1,0 +1,136 @@
+"""How often each reviewer was right, from findings and the decisions about them.
+
+Reads every findings record and decision record below a folder, pairs decisions with the
+findings file they are bound to by SHA-256, and counts per reviewer (the ``reader`` of a
+findings record): findings, accepted (``accepted`` plus ``wont_fix``: right, left as it is),
+rejected, duplicates and undecided (looked at and left open, or never answered). The share
+that was right is taken among the decided findings only (accepted plus rejected; a duplicate
+is neither right nor wrong), with a 95% Wilson interval, because 3 of 4 and 75 of 100 are
+not the same evidence. A reviewer without a decided finding shows no share, never 0%.
+
+The same findings file copied to two places counts once: records are deduplicated by the
+SHA-256 of their exact bytes, and decision records by the findings they belong to.
+
+What this does not show: faults that no reviewer found, findings nobody decided yet, and
+whether the person who decided was right. It counts agreement with the recorded decisions.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+from typing import Any
+
+from review_ledger import decisions
+
+NOTE = (
+    "Counts agreement with the recorded decisions only. It does not show faults that no "
+    "reviewer found, findings nobody has decided yet, or whether a decision itself was right."
+)
+#: z for a 95% interval.
+Z95 = 1.959963984540054
+
+
+def wilson(right: int, decided: int) -> tuple[float, float] | None:
+    """95% Wilson interval for ``right`` of ``decided``, or ``None`` when nothing is decided."""
+    if decided <= 0:
+        return None
+    p = right / decided
+    denom = 1 + Z95 * Z95 / decided
+    centre = (p + Z95 * Z95 / (2 * decided)) / denom
+    half = Z95 * math.sqrt(p * (1 - p) / decided + Z95 * Z95 / (4 * decided * decided)) / denom
+    return (max(0.0, centre - half), min(1.0, centre + half))
+
+
+def collect(root: Path, load: Any) -> dict[str, Any]:
+    """Count per reviewer below ``root``; ``load(path)`` returns ``(doc, sha256)`` validated."""
+    findings_by_sha: dict[str, dict[str, Any]] = {}
+    decisions_by_sha: dict[str, dict[str, Any]] = {}
+    for path in sorted(root.rglob("*")):
+        if not path.is_file() or path.suffix.lower() not in (".md", ".json"):
+            continue
+        try:
+            doc, sha = load(path)
+        except Exception:
+            continue  # not a review record; scan is the command that reports broken records
+        if doc.get("schema") == "review-findings/1":
+            findings_by_sha.setdefault(sha, doc)
+        elif doc.get("schema") == decisions.DECISIONS_SCHEMA:
+            # Two copies of one decision record, or a shorter older copy: keep the longest,
+            # because entries are only ever added.
+            key = doc["findings_sha256"]
+            kept = decisions_by_sha.get(key)
+            if kept is None or len(doc["decisions"]) > len(kept["decisions"]):
+                decisions_by_sha[key] = doc
+    rows: dict[str, dict[str, Any]] = {}
+    for sha, doc in findings_by_sha.items():
+        row = rows.setdefault(doc["reader"], {
+            "reviewer": doc["reader"], "findings": 0, "accepted": 0, "rejected": 0,
+            "duplicates": 0, "undecided": 0,
+        })
+        newest: dict[str, Any] = {}
+        record = decisions_by_sha.get(sha)
+        if record is not None:
+            newest = decisions.match(record, doc, sha)
+        for finding in doc["findings"]:
+            row["findings"] += 1
+            entry = newest.get(finding["finding_id"])
+            decision = entry["decision"] if entry else "undecided"
+            if decision in ("accepted", "wont_fix"):
+                row["accepted"] += 1
+            elif decision == "rejected":
+                row["rejected"] += 1
+            elif decision == "duplicate":
+                row["duplicates"] += 1
+            else:
+                row["undecided"] += 1
+    reviewers = []
+    for row in sorted(rows.values(), key=lambda r: r["reviewer"]):
+        decided = row["accepted"] + row["rejected"]
+        interval = wilson(row["accepted"], decided)
+        reviewers.append({
+            **row,
+            "decided": decided,
+            "share_right": (row["accepted"] / decided) if decided else None,
+            "wilson95": list(interval) if interval else None,
+        })
+    return {"reviewers": reviewers, "note": NOTE}
+
+
+def _share(row: dict[str, Any]) -> str:
+    if row["share_right"] is None:
+        return "-"
+    lo, hi = row["wilson95"]
+    return f"{row['share_right']:.0%} ({lo:.0%}-{hi:.0%})"
+
+
+def render_table(report: dict[str, Any]) -> str:
+    """Plain-text table, one line per reviewer, then what the numbers do not show."""
+    lines = [
+        f"{'reviewer':<24} {'findings':>8} {'accepted':>8} {'rejected':>8} "
+        f"{'duplicates':>10} {'undecided':>9}  share right (95% Wilson)"
+    ]
+    for row in report["reviewers"]:
+        lines.append(
+            f"{row['reviewer']:<24} {row['findings']:>8} {row['accepted']:>8} "
+            f"{row['rejected']:>8} {row['duplicates']:>10} {row['undecided']:>9}  {_share(row)}"
+        )
+    lines += ["", report["note"]]
+    return "\n".join(lines) + "\n"
+
+
+def render_md(report: dict[str, Any]) -> str:
+    """Markdown table, one row per reviewer, then what the numbers do not show."""
+    lines = [
+        "| reviewer | findings | accepted | rejected | duplicates | undecided | "
+        "share right (95% Wilson) |",
+        "|---|---:|---:|---:|---:|---:|---|",
+    ]
+    for row in report["reviewers"]:
+        name = str(row["reviewer"]).replace("|", "\\|")
+        lines.append(
+            f"| {name} | {row['findings']} | {row['accepted']} | {row['rejected']} | "
+            f"{row['duplicates']} | {row['undecided']} | {_share(row)} |"
+        )
+    lines += ["", report["note"]]
+    return "\n".join(lines) + "\n"

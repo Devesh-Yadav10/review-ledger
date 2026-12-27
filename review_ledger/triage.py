@@ -31,7 +31,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from review_ledger import decisions, pr_comment
+from review_ledger import accuracy, decisions, pr_comment
 from review_ledger._sarif import render_sarif
 from review_ledger._security import SecretFilter, checked_path, terminal_text
 from review_ledger.brief import _atomic_write_text, _git_file, _revision_files, _verify_git_ref
@@ -1192,6 +1192,12 @@ def register_subparsers(subparsers: argparse._SubParsersAction[argparse.Argument
         "-o", "--out", type=Path,
         help="decision record to add to (default: <review_id>.decisions.json beside the findings)",
     )
+    p_accuracy = subparsers.add_parser(
+        "accuracy", help="show how often each reviewer was right, from the recorded decisions",
+    )
+    p_accuracy.add_argument("dir", type=Path, help="folder holding findings and decision records")
+    p_accuracy.add_argument("--md", type=Path, help="write the Markdown table to this path")
+    p_accuracy.add_argument("--json", type=Path, help="write the counts as JSON to this path")
     pr_comment.register_subparser(subparsers)
     for command in (p_check, p_extract, p_triage, p_scan, p_answer, p_schema):
         command.add_argument("--legacy", action="store_true", help="allow unbound historical checks records")
@@ -1307,6 +1313,20 @@ def dispatch(args: argparse.Namespace) -> int:
             doc, sha = expect_answer(args.path, args.id, args.commit, legacy=args.legacy)
             n = len(doc.get("findings") or doc.get("checks") or [])
             print(terminal_text(f"ok {args.path} {doc['schema']} {doc['review_id']} {n} items sha256 {sha}"))
+            return 0
+        if cmd == "accuracy":
+            if not args.dir.is_dir():
+                raise FormatError(f"{args.dir}: not a folder")
+            _check_distinct_outputs([("--md", args.md), ("--json", args.json)], [])
+            report = accuracy.collect(args.dir, load)
+            secrets = SecretFilter()
+            report = secrets.clean(report)
+            if args.md:
+                _atomic_write_text(args.md, secrets.text(accuracy.render_md(report)))
+            if args.json:
+                _atomic_write_text(args.json, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
+            if not args.md and not args.json:
+                sys.stdout.write(secrets.text(accuracy.render_table(report)))
             return 0
         if cmd == "decide":
             fdoc, fsha = load(args.findings)

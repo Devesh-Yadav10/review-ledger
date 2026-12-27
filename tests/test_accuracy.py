@@ -1,0 +1,110 @@
+"""``triage accuracy``: how often each reviewer was right, from made-up records."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+
+from review_ledger import accuracy, triage
+
+
+def findings_doc(review_id: str, reader: str, n: int) -> dict:
+    return {
+        "schema": "review-findings/1",
+        "review_id": review_id,
+        "reader": reader,
+        "subject": {"commit": "abc1234", "files": ["x.py"]},
+        "findings": [
+            {
+                "finding_id": f"{review_id}-F{i}",
+                "file_line": "x.py:1",
+                "severity": "low",
+                "claim": f"claim {i}",
+                "verdict": "defect", "patch": None,
+            }
+            for i in range(1, n + 1)
+        ],
+    }
+
+
+def write_findings(folder: Path, name: str, doc: dict) -> str:
+    raw = (json.dumps(doc, indent=2) + "\n").encode()
+    (folder / name).write_bytes(raw)
+    return hashlib.sha256(raw).hexdigest()
+
+
+def write_decisions(folder: Path, name: str, review_id: str, sha: str, entries: list) -> None:
+    doc = {
+        "schema": "review-decisions/1",
+        "review_id": review_id,
+        "findings_sha256": sha,
+        "decisions": [
+            {"finding_id": fid, "decision": decision, "decided_by": "Ada",
+             "decided_at": f"2026-12-2{i}T09:00:00Z", **extra}
+            for i, (fid, decision, extra) in enumerate(entries)
+        ],
+    }
+    (folder / name).write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
+
+
+@pytest.fixture
+def records(tmp_path: Path) -> Path:
+    # ada-model: 4 findings, 3 accepted (one wont_fix), 1 rejected -> 3 of 4 right.
+    sha = write_findings(tmp_path, "REV-1.findings.json", findings_doc("REV-1", "ada-model", 4))
+    write_decisions(tmp_path, "REV-1.decisions.json", "REV-1", sha, [
+        ("REV-1-F1", "accepted", {}),
+        ("REV-1-F2", "wont_fix", {"reason": "real, left as it is"}),
+        ("REV-1-F3", "accepted", {}),
+        ("REV-1-F4", "rejected", {"reason": "not a fault"}),
+    ])
+    # The same findings file copied elsewhere must not count twice.
+    (tmp_path / "copy").mkdir()
+    (tmp_path / "copy" / "REV-1.findings.json").write_bytes(
+        (tmp_path / "REV-1.findings.json").read_bytes()
+    )
+    # bob-model: 3 findings, one duplicate, one undecided, one never answered.
+    sha = write_findings(tmp_path, "REV-2.findings.json", findings_doc("REV-2", "bob-model", 3))
+    write_decisions(tmp_path, "REV-2.decisions.json", "REV-2", sha, [
+        ("REV-2-F1", "duplicate", {"duplicate_of": "REV-2-F2"}),
+        ("REV-2-F2", "undecided", {}),
+    ])
+    return tmp_path
+
+
+def test_counts_share_and_interval(records: Path) -> None:
+    report = accuracy.collect(records, triage.load)
+    ada, bob = report["reviewers"]
+    assert ada == {
+        "reviewer": "ada-model", "findings": 4, "accepted": 3, "rejected": 1,
+        "duplicates": 0, "undecided": 0, "decided": 4, "share_right": 0.75,
+        # Wilson 95% for 3 of 4, checked against the standard formula values.
+        "wilson95": pytest.approx([0.30064184258240184, 0.9544127391902995]),
+    }
+    assert bob["findings"] == 3
+    assert bob["duplicates"] == 1 and bob["undecided"] == 2
+    # No decided finding: no share, not 0%.
+    assert bob["share_right"] is None and bob["wilson95"] is None
+    assert "no reviewer found" in report["note"]
+
+
+def test_wilson_known_values() -> None:
+    assert accuracy.wilson(75, 100) == pytest.approx(
+        (0.656955364519384, 0.8245478863771232)
+    )
+    assert accuracy.wilson(0, 0) is None
+
+
+def test_cli_table_markdown_and_json(records: Path, tmp_path: Path, capsys) -> None:
+    assert triage.main(["accuracy", str(records)]) == 0
+    out = capsys.readouterr().out
+    assert "ada-model" in out and "75% (30%-95%)" in out
+    assert "bob-model" in out and " -" in out
+    md, js = tmp_path / "acc.md", tmp_path / "acc.json"
+    assert triage.main(["accuracy", str(records), "--md", str(md), "--json", str(js)]) == 0
+    assert "| ada-model | 4 | 3 | 1 | 0 | 0 | 75% (30%-95%) |" in md.read_text()
+    payload = json.loads(js.read_text())
+    assert payload["reviewers"][0]["share_right"] == 0.75
+    assert "note" in payload
