@@ -238,3 +238,123 @@ def test_tracked_files_raise_nothing():
             except BriefError as exc:
                 hits.add((rel, str(exc).rsplit("(", 1)[-1].rstrip(")")))
     assert hits <= allowed
+
+
+SPLIT = "Ab1" * 3  # one part of a value; far below the length that counts on its own
+
+
+@pytest.mark.parametrize("joint", ["&", "#", "&&", "#&", ",", ";", ")", "]", "}", ">", "'"])
+@pytest.mark.parametrize("value", ["{j}{p}{p}{p}", "{p}{j}{p}{p}", "{p}{p}{p}{j}", "{p}{j}{p}{j}{p}"])
+def test_a_quoted_value_is_read_to_its_closing_quote(joint, value):
+    secret = value.format(j=joint, p=SPLIT)
+    secrets = SecretFilter({})
+    line = f'{{"password": "{secret}", "user": "app"}}'
+    with pytest.raises(BriefError, match="credential assignment"):
+        secrets.check(line)
+    assert secrets.text(line) == f'{{"password": "{MARK}", "user": "app"}}'
+
+
+@pytest.mark.parametrize("joint", ["&", "#", "&amp;"])
+@pytest.mark.parametrize("name", ["password=", "DB_PASSWORD = ", "api_key: ", "  token: "])
+def test_an_unquoted_value_goes_on_after_an_ampersand_or_a_hash(name, joint):
+    secrets = SecretFilter({})
+    for secret in (joint + SPLIT * 3, SPLIT + joint + SPLIT * 2, SPLIT * 3 + joint, joint.join([SPLIT] * 3)):
+        with pytest.raises(BriefError, match="credential assignment"):
+            secrets.check(f"{name}{secret}\nnext: line")
+        assert secrets.text(f"{name}{secret}\nnext: line") == f"{name}{MARK}\nnext: line"
+
+
+def test_nothing_of_a_long_value_is_left_behind_the_ampersand():
+    line = f'password="{DOTENV_VALUE}&{SPLIT}"'
+    assert SecretFilter({}).text(line) == f'password="{MARK}"'
+
+
+def test_a_long_run_that_ends_badly_does_not_hide_a_short_one():
+    # "!" is not a character of a value here, but what stands before the "&" is enough.
+    line = f'password="{DOTENV_VALUE}&{SPLIT}! more"'
+    assert SecretFilter({}).text(line) == f'password="{MARK}! more"'
+    # Without enough before the "&" the value is not recognized; the changelog says so.
+    line = f'password="{SPLIT}&{SPLIT * 2}! more"'
+    assert SecretFilter({}).text(line) == line
+
+
+# Base64 text can hold "=" at the end, and by chance after the "&" as well.
+@pytest.mark.parametrize(
+    "value", ["{p}&{p}{p}=", "{p}&{p}={p}", "{p}{p}{p}&{p}=Kq", "{p}&ab={p}{p}", "{p}&AB={p}{p}"]
+)
+@pytest.mark.parametrize(
+    "line", ["DB_PASSWORD={}", "export API_KEY={}", '  - "DB_PASSWORD={}"', "password: {}"]
+)
+def test_an_equals_sign_after_the_ampersand_does_not_end_an_assignment(line, value):
+    secret = value.format(p=SPLIT)
+    assert SecretFilter({}).text(line.format(secret)) == line.format(MARK)
+
+
+@pytest.mark.parametrize("name", ["password=", "https://e.example/?api_key="])
+def test_what_cannot_be_the_name_of_a_parameter_is_part_of_the_value(name):
+    secrets = SecretFilter({})
+    assert secrets.text(f"{name}{SPLIT}&{SPLIT}={SPLIT}") == f"{name}{MARK}"
+    for parameter in ("page", "per_page", "pageToken", "maxResults", "PAGE", "utm.source", "x1"):
+        line = f"{name}{DOTENV_VALUE}&{parameter}={SPLIT}"
+        assert secrets.text(line) == f"{name}{MARK}&{parameter}={SPLIT}"
+
+
+@pytest.mark.parametrize("name", ["DB_PASSWORD=", "password=", "password: "])
+def test_two_ampersands_end_a_value_only_before_a_command(name):
+    secrets = SecretFilter({})
+    assert secrets.text(f"{name}{SPLIT}&&{SPLIT * 2}") == f"{name}{MARK}"
+    commands = ("run-the-next-step-2-now", "./run-step-2-of-this-job.sh x", "NEXT_NAME=1234567890123", " x")
+    for command in commands:
+        line = f"{name}{SPLIT}&&{command}"
+        assert secrets.text(line) == line
+        assert secrets.text(f"sh -c '{line}'") == f"sh -c '{line}'"
+
+
+def test_a_value_inside_another_quoted_value_is_found():
+    line = f"token=\"x,password='{SPLIT}&{SPLIT * 2}'$rest\""
+    assert SecretFilter({}).text(line) == f"token=\"x,password='{MARK}'$rest\""
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        "GET /v1/rates?token=short&format=json2&page=3&per_page=100",
+        "https://example.com/?api_key=demo&amp;format=json2&amp;per_page=100",
+        "curl -d 'password=hunter2&username=someone&remember=1'",
+        "password=$1 && run-the-next-step-2-now",
+        "password=abc1&&run-the-next-step-2-now",
+        "https://example.com/?api_key=demo1234567890ab&amp;format=json",
+        "https://example.com/?API_KEY=demo1&FORMAT=json2&PER_PAGE=100",
+        "secret: /run/secrets/prod/db2#password",
+        "secret: /run/secrets/prod/db2#PASSWORD",
+        "password: /vault/data/prod2/app#DB_PASSWORD",
+        "token: settings.api_token2#Other",
+        'token = "settings.api_token2#other.name"',
+        """url = "/login?token="+token1.value,other2.value""",
+        "token = 'a1', 'b2', 'c3', 'd4', 'e5', 'f6'",
+    ],
+)
+def test_query_strings_and_code_around_a_name_are_left_alone(line):
+    secrets = SecretFilter({})
+    secrets.check(line)
+    assert secrets.text(line) == line
+
+
+@pytest.mark.parametrize(
+    "unit", ["password=a&", 'password="a#', "&token=", "secret:&&", "&amp;", "token=\"'"]
+)
+def test_joined_values_are_checked_in_linear_time(unit):
+    secrets = SecretFilter({})
+    started = time.monotonic()
+    secrets.text("password=" + unit * 20_000)
+    assert time.monotonic() - started < 5
+
+
+@pytest.mark.parametrize("name", ["password=", "?token=", "DB_PASSWORD=", "password: "])
+@pytest.mark.parametrize("unit", ["a", "_", ".", "a1", "aB", "A_"])
+def test_one_long_run_after_an_ampersand_is_checked_in_linear_time(name, unit):
+    secrets = SecretFilter({})
+    started = time.monotonic()
+    for joint in ("&", "&&", "&amp;"):
+        secrets.text(f"{name}x{joint}" + unit * 100_000)
+    assert time.monotonic() - started < 5

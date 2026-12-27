@@ -55,10 +55,32 @@ _BARE_NAME = re.compile(
     r"|secret[_-]?access[_-]?key|secret[_-]?key|auth[_-]?token|private[_-]?key"
     r"|password|passwd|passphrase|secret|token)[\"']?\s*[:=][ \t]*[\"']?)"
 )
-# The value after a name is the whole run of key characters, never a part of it. The run is found
+# The value after a name is the whole run of key characters, never a part of it. A run is found
 # once and reused for every name inside it, so "password=password=..." stays linear.
 _VALUE_RUN = re.compile(r"[A-Za-z0-9_+./=-]*")
 _VALUE_END = frozenset("\"'#,;&)]}>")
+# ``&`` and ``#`` are also part of passwords. Inside quotes no character of ``_VALUE_END`` except the
+# closing quote ends the value.
+_QUOTED_RUN = {
+    '"': re.compile(r"[A-Za-z0-9_+./=#,;&)\]}>'-]*"),
+    "'": re.compile(r"[A-Za-z0-9_+./=#,;&)\]}>\"-]*"),
+}
+
+
+def _joined_run(stop: str) -> re.Pattern[str]:
+    """A run of key characters that goes on after ``#`` and ``&`` unless ``stop`` matches after the ``&``."""
+    return re.compile(rf"[A-Za-z0-9_+./=-]*(?:(?:&(?:amp;)?+(?!{stop})|#)[A-Za-z0-9_+./=-]*)*")
+
+
+# Outside quotes a shell command after "&&" ends the value: "&&run-it", "&& run-it", "&&NAME=x".
+_NEXT_COMMAND = r"&(?:[\s&]|$|[a-z0-9_./-]+(?=[\s;&|)\"']|$)|[A-Za-z_][A-Za-z0-9_]*=)"
+_JOINED_RUN = _joined_run(_NEXT_COMMAND)
+# After ``name=`` the next parameter of a query string ends it too: "?token=...&page=2". Only a name that is
+# written like one counts, since a base64 value can hold "&t2Np7=" as well.
+_QUERY_RUN = _joined_run(
+    _NEXT_COMMAND + r"|(?:[a-z_][a-z_.-]*(?:[0-9]{1,2}[a-z_.-]*)?|[A-Z][A-Z0-9_]*|[a-z]+(?:[A-Z][a-z0-9]+)+)="
+)
+_JOINTS = re.compile(r"[\"'#,;&)\]}>]+")
 _URL_PASSWORD = re.compile(
     r"(?i:(?<![A-Za-z0-9+.-])[a-z][a-z0-9+.-]*://)(?P<url_user>[^\s:/@\"'<>\[\]]*):"
     r"(?P<url_value>[^\s:/@\"'<>]+)@"
@@ -66,6 +88,9 @@ _URL_PASSWORD = re.compile(
 _PLACEHOLDERS = frozenset({"password", "passwd", "pass", "pwd", "secret", "changeme"})
 # A value made only of lowercase words, such as "settings.api_token_value2", is a name in code.
 _WORD_PATH = re.compile(r"[a-z]+[0-9]*(?:[._-][a-z]+[0-9]*)+")
+# The key in a reference such as "/run/secrets/db2#DB_PASSWORD".
+_WORD = re.compile(r"[a-z]+[0-9]*|[A-Z][a-z]+|[A-Z]+(?:_[A-Z0-9]+)*")
+_ENV_NAME = re.compile(r"[A-Z0-9_]+")
 # One part of a path written like a name. The parts are checked one by one: a single expression
 # for the whole path backtracks exponentially on parts that fit both cases, such as "/0/0/0".
 _PATH_PART = re.compile(r"[a-z0-9._-]+|[A-Z0-9_]+")
@@ -116,44 +141,100 @@ def _url_password_counts(match: re.Match[str]) -> bool:
     )
 
 
+def _is_name(value: str) -> bool:
+    """Whether ``value`` is a path or a dotted name in code: where a secret is kept, not the secret."""
+    return _is_path(value) or _WORD_PATH.fullmatch(value) is not None
+
+
 def _bare_value_counts(value: str) -> bool:
     """Whether a value after a credential name is long and opaque enough to be a secret."""
     if len(value) < 20 or not (any(c.isdigit() for c in value) and any(c.isalpha() for c in value)):
         return False
     # A path such as /run/secrets/db_password is where a secret is kept, not the secret. Base64
-    # keys also contain "/", so a path counts only when every part is written like a name.
-    return not (_is_path(value) or _WORD_PATH.fullmatch(value))
+    # keys also contain "/", so a path counts only when every part is written like a name. The same
+    # holds for names joined by "#" or "&", such as "/run/secrets/db2#password".
+    parts = [part for part in _JOINTS.split(value) if part]
+    return not (
+        any(_is_name(part) for part in parts)
+        and all(_is_name(part) or _WORD.fullmatch(part) for part in parts)
+    )
+
+
+class _Run:
+    """The characters after a credential name that can belong to its value."""
+
+    def __init__(self, pattern: re.Pattern[str], text: str, start: int) -> None:
+        self.end = pattern.match(text, start).end()
+        follower = text[self.end] if self.end < len(text) else " "
+        self.ends_well = follower.isspace() or follower in _VALUE_END
+        # The last digit and the last letter of the run decide for every name inside it, so the
+        # run is read once, not once per name.
+        last_digit = last_alpha = -1
+        for i in range(self.end - 1, start - 1, -1):
+            if last_digit < 0 and text[i].isdigit():
+                last_digit = i
+            elif last_alpha < 0 and text[i].isalpha():
+                last_alpha = i
+            if last_digit >= 0 and last_alpha >= 0:
+                break
+        self.last_mixed = min(last_digit, last_alpha)
+
+    def counts_from(self, text: str, start: int) -> bool:
+        """Whether the part of the run from ``start`` on is a secret."""
+        return self.ends_well and self.last_mixed >= start and _bare_value_counts(text[start:self.end])
+
+
+def _long_run(name: re.Match[str], text: str, quotes_before: int) -> re.Pattern[str]:
+    """Choose how far the value after ``name`` can reach, from its quote, its separator and its name.
+
+    ``quotes_before`` counts that quote on the line before it. An odd number means that the quote can end a
+    string, as in ``"/login?token="+value``, and that no value starts there.
+    """
+    start, last = name.end(), name.group()[-1]
+    if last in _QUOTED_RUN and not (quotes_before % 2 and text[start : start + 1] in tuple("+,;)]}>")):
+        return _QUOTED_RUN[last]
+    if last != "=":
+        return _JOINED_RUN
+    # An environment variable (DB_PASSWORD=...) is not in a query string, so "&t2=" is part of its value.
+    begin = name.start()
+    while begin and (text[begin - 1].isalnum() or text[begin - 1] in "_.-"):
+        begin -= 1
+    in_query = begin and text[begin - 1] in "?&"
+    return _QUERY_RUN if in_query or not _ENV_NAME.fullmatch(text, begin, start - 1) else _JOINED_RUN
 
 
 def _checked_spans(text: str) -> list[tuple[int, int, str]]:
     """Find the values to refuse and redact as ``(start, end, rule)``, in order and not overlapping."""
     found: list[tuple[int, int, str]] = []
-    run_start = run_end = -1
-    run_ends_well = counted = False
-    last_digit = last_alpha = -1
+    # The newest run of each kind. A run that starts inside another one of its kind has the same end, so
+    # each kind reads the text once.
+    runs: dict[re.Pattern[str], _Run] = {}
+    quotes = dict.fromkeys(_QUOTED_RUN, 0)
+    counted_to = quotes_to = -1
     for name in _BARE_NAME.finditer(text):
         start = name.end()
-        if not run_start <= start <= run_end:
-            run_start, run_end = start, _VALUE_RUN.match(text, start).end()
-            follower = text[run_end] if run_end < len(text) else " "
-            run_ends_well = follower.isspace() or follower in _VALUE_END
-            # The last digit and the last letter of the run decide for every name inside it, so
-            # the run is read once, not once per name.
-            last_digit = last_alpha = -1
-            for i in range(run_end - 1, start - 1, -1):
-                if last_digit < 0 and text[i].isdigit():
-                    last_digit = i
-                elif last_alpha < 0 and text[i].isalpha():
-                    last_alpha = i
-                if last_digit >= 0 and last_alpha >= 0:
-                    break
-            counted = False
+        before = text[max(quotes_to, 0) : start - 1]
+        quotes_to = start - 1
+        if "\n" in before:
+            before = before[before.rindex("\n") :]
+            quotes = dict.fromkeys(quotes, 0)
+        for quote in quotes:
+            # The marks of a triple-quoted string say nothing about the strings inside it.
+            quotes[quote] += before.count(quote) - 3 * before.count(quote * 3)
         # Once a value counts it covers the rest of the run, so later names inside it add nothing.
-        if counted or not run_ends_well or min(last_digit, last_alpha) < start:
+        if start <= counted_to:
             continue
-        if _bare_value_counts(text[start:run_end]):
-            counted = True
-            found.append((start, run_end, _RULES["bare_assignment"]))
+        # The short run still decides too, so a longer one never hides what it finds.
+        counts, end = False, start
+        for pattern in (_VALUE_RUN, _long_run(name, text, quotes.get(text[start - 1], 0))):
+            run = runs.get(pattern)
+            if run is None or start > run.end:
+                run = runs[pattern] = _Run(pattern, text, start)
+            counts = counts or run.counts_from(text, start)
+            end = max(end, run.end)
+        if counts:
+            counted_to = end
+            found.append((start, end, _RULES["bare_assignment"]))
     for url in _URL_PASSWORD.finditer(text):
         if _url_password_counts(url):
             found.append((*url.span("url_value"), _RULES["url_password"]))
