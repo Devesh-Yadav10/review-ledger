@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from review_ledger import decisions
+from review_ledger._security import terminal_text
 
 NOTE = (
     "Counts agreement with the recorded decisions only. It does not show faults that no "
@@ -115,8 +116,11 @@ def render_table(report: dict[str, Any]) -> str:
         f"{'duplicates':>10} {'undecided':>9}  share right (95% Wilson)"
     ]
     for row in report["reviewers"]:
+        # Escape the name itself: a line break or control character in it must not
+        # start a forged row (the table's own line breaks are kept by the caller).
+        name = terminal_text(str(row["reviewer"]))
         lines.append(
-            f"{row['reviewer']:<24} {row['findings']:>8} {row['accepted']:>8} "
+            f"{name:<24} {row['findings']:>8} {row['accepted']:>8} "
             f"{row['rejected']:>8} {row['duplicates']:>10} {row['undecided']:>9}  {_share(row)}"
         )
     lines += ["", report["note"]]

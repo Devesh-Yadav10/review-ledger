@@ -116,7 +116,18 @@ def test_reviewer_name_escaped_terminal_and_markdown(tmp_path: Path, capsys) -> 
     assert triage.main(["accuracy", str(tmp_path)]) == 0
     out = capsys.readouterr().out
     assert "\x1b" not in out and "\\x1b" in out
+    # The line break in the name is escaped too: exactly one row for this
+    # reviewer, and no line that reads as a fake second row.
+    assert "\\x0a" in out
+    assert not any(line.startswith("| fake") for line in out.splitlines())
+    rows = [line for line in out.splitlines() if line.startswith("ada")]
+    assert len(rows) == 1
     report = accuracy.collect(tmp_path, triage.load)
+    table_rows = [
+        line for line in accuracy.render_table(report).splitlines()
+        if line.startswith("ada")
+    ]
+    assert len(table_rows) == 1 and "\\x0a" in table_rows[0]
     md = accuracy.render_md(report)
     assert "\x1b" not in md
     rows = [line for line in md.splitlines() if line.startswith("| ada")]
