@@ -148,3 +148,38 @@ def test_mismatched_decision_record_skipped(tmp_path: Path, capsys) -> None:
     assert "Skipped 1 mismatched decision record(s)" in accuracy.render_md(report)
     assert triage.main(["accuracy", str(tmp_path)]) == 0
     assert "Skipped 1 mismatched" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("option", ["--md", "--json"])
+@pytest.mark.parametrize("target", ["REV-1.findings.json", "REV-1.decisions.json"])
+def test_output_refuses_to_overwrite_a_record(
+    records: Path, option: str, target: str, capsys
+) -> None:
+    path = records / target
+    before = path.read_bytes()
+    assert triage.main(["accuracy", str(records), option, str(path)]) == 1
+    assert "must be distinct" in capsys.readouterr().err
+    assert path.read_bytes() == before
+
+
+def test_divergent_and_invalid_records_counted(tmp_path: Path) -> None:
+    sha = write_findings(tmp_path, "REV-4.findings.json", findings_doc("REV-4", "ada-model", 2))
+    write_decisions(tmp_path, "REV-4.decisions.json", "REV-4", sha, [
+        ("REV-4-F1", "accepted", {}),
+    ])
+    (tmp_path / "other").mkdir()
+    # Same findings, a decision the kept record does not hold: divergent.
+    write_decisions(tmp_path / "other", "REV-4.decisions.json", "REV-4", sha, [
+        ("REV-4-F2", "rejected", {"reason": "not a fault"}),
+    ])
+    # Claims a review schema but fails validation.
+    (tmp_path / "broken.json").write_text(
+        json.dumps({"schema": "review-findings/1", "review_id": "REV-X"}) + "\n"
+    )
+    # Not a record at all: not counted.
+    (tmp_path / "notes.md").write_text("# notes\n")
+    report = accuracy.collect(tmp_path, triage.load)
+    assert report["divergent_decision_records"] == 1
+    assert report["invalid_records"] == 1
+    assert "Skipped 1 divergent decision record(s)" in accuracy.render_table(report)
+    assert "Skipped 1 record(s) that fail validation" in accuracy.render_md(report)

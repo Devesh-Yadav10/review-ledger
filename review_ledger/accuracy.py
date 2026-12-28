@@ -43,26 +43,54 @@ def wilson(right: int, decided: int) -> tuple[float, float] | None:
     return (max(0.0, centre - half), min(1.0, centre + half))
 
 
-def collect(root: Path, load: Any) -> dict[str, Any]:
-    """Count per reviewer below ``root``; ``load(path)`` returns ``(doc, sha256)`` validated."""
+def collect(
+    root: Path, load: Any, inputs: list[Path] | None = None
+) -> dict[str, Any]:
+    """Count per reviewer below ``root``; ``load(path)`` returns ``(doc, sha256)`` validated.
+
+    Every record read is appended to ``inputs`` when given, so a caller writing a
+    report can refuse to overwrite one of them.
+    """
     findings_by_sha: dict[str, dict[str, Any]] = {}
-    decisions_by_sha: dict[str, dict[str, Any]] = {}
+    decision_docs: dict[str, list[dict[str, Any]]] = {}
+    invalid = 0
     for path in sorted(root.rglob("*")):
         if not path.is_file() or path.suffix.lower() not in (".md", ".json"):
             continue
         try:
             doc, sha = load(path)
         except Exception:
-            continue  # not a review record; scan is the command that reports broken records
+            # Not a review record, or a broken one. Count only files that claim a
+            # review schema; scan is the command that reports broken records.
+            try:
+                text = path.read_text(encoding="utf-8", errors="ignore")
+            except OSError:
+                text = ""
+            if any(schema in text for schema in (
+                "review-findings/1", "review-checks/1", decisions.DECISIONS_SCHEMA
+            )):
+                invalid += 1
+            continue
+        if inputs is not None:
+            inputs.append(path)
         if doc.get("schema") == "review-findings/1":
             findings_by_sha.setdefault(sha, doc)
         elif doc.get("schema") == decisions.DECISIONS_SCHEMA:
-            # Two copies of one decision record, or a shorter older copy: keep the longest,
-            # because entries are only ever added.
-            key = doc["findings_sha256"]
-            kept = decisions_by_sha.get(key)
-            if kept is None or len(doc["decisions"]) > len(kept["decisions"]):
-                decisions_by_sha[key] = doc
+            decision_docs.setdefault(doc["findings_sha256"], []).append(doc)
+    # Two copies of one decision record, or a shorter older copy: keep the longest,
+    # because entries are only ever added. A discarded copy holding entries the
+    # kept one lacks has diverged; count it instead of dropping it silently.
+    decisions_by_sha: dict[str, dict[str, Any]] = {}
+    divergent = 0
+    for key, docs in decision_docs.items():
+        kept = max(docs, key=lambda d: len(d["decisions"]))
+        decisions_by_sha[key] = kept
+        kept_entries = {tuple(sorted(e.items())) for e in kept["decisions"]}
+        for doc in docs:
+            if doc is not kept and any(
+                tuple(sorted(e.items())) not in kept_entries for e in doc["decisions"]
+            ):
+                divergent += 1
     skipped = 0
     rows: dict[str, dict[str, Any]] = {}
     for sha, doc in findings_by_sha.items():
@@ -99,7 +127,32 @@ def collect(root: Path, load: Any) -> dict[str, Any]:
             "share_right": (row["accepted"] / decided) if decided else None,
             "wilson95": list(interval) if interval else None,
         })
-    return {"reviewers": reviewers, "note": NOTE, "skipped_decision_records": skipped}
+    return {
+        "reviewers": reviewers, "note": NOTE,
+        "skipped_decision_records": skipped,
+        "divergent_decision_records": divergent,
+        "invalid_records": invalid,
+    }
+
+
+def _skip_lines(report: dict[str, Any]) -> list[str]:
+    lines = []
+    if report.get("skipped_decision_records"):
+        lines.append(
+            f"Skipped {report['skipped_decision_records']} mismatched decision record(s); "
+            "their findings count as undecided."
+        )
+    if report.get("divergent_decision_records"):
+        lines.append(
+            f"Skipped {report['divergent_decision_records']} divergent decision record(s) "
+            "whose entries the kept record lacks."
+        )
+    if report.get("invalid_records"):
+        lines.append(
+            f"Skipped {report['invalid_records']} record(s) that fail validation; "
+            "run triage scan for details."
+        )
+    return lines
 
 
 def _share(row: dict[str, Any]) -> str:
@@ -123,12 +176,7 @@ def render_table(report: dict[str, Any]) -> str:
             f"{name:<24} {row['findings']:>8} {row['accepted']:>8} "
             f"{row['rejected']:>8} {row['duplicates']:>10} {row['undecided']:>9}  {_share(row)}"
         )
-    lines += ["", report["note"]]
-    if report.get("skipped_decision_records"):
-        lines.append(
-            f"Skipped {report['skipped_decision_records']} mismatched decision record(s); "
-            "their findings count as undecided."
-        )
+    lines += ["", report["note"], *_skip_lines(report)]
     return "\n".join(lines) + "\n"
 
 
@@ -147,10 +195,5 @@ def render_md(report: dict[str, Any]) -> str:
             f"| {name} | {row['findings']} | {row['accepted']} | {row['rejected']} | "
             f"{row['duplicates']} | {row['undecided']} | {_share(row)} |"
         )
-    lines += ["", report["note"]]
-    if report.get("skipped_decision_records"):
-        lines.append(
-            f"Skipped {report['skipped_decision_records']} mismatched decision record(s); "
-            "their findings count as undecided."
-        )
+    lines += ["", report["note"], *_skip_lines(report)]
     return "\n".join(lines) + "\n"

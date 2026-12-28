@@ -1318,7 +1318,10 @@ def dispatch(args: argparse.Namespace) -> int:
             if not args.dir.is_dir():
                 raise FormatError(f"{args.dir}: not a folder")
             _check_distinct_outputs([("--md", args.md), ("--json", args.json)], [])
-            report = accuracy.collect(args.dir, load)
+            inputs: list[Path] = []
+            report = accuracy.collect(args.dir, load, inputs)
+            # Never overwrite a record the report was read from.
+            _check_distinct_outputs([("--md", args.md), ("--json", args.json)], inputs)
             secrets = SecretFilter()
             report = secrets.clean(report)
             if args.md:
