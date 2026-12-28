@@ -108,3 +108,32 @@ def test_cli_table_markdown_and_json(records: Path, tmp_path: Path, capsys) -> N
     payload = json.loads(js.read_text())
     assert payload["reviewers"][0]["share_right"] == 0.75
     assert "note" in payload
+
+
+def test_reviewer_name_escaped_terminal_and_markdown(tmp_path: Path, capsys) -> None:
+    evil = "ada\x1b[31m\n| fake | row"
+    write_findings(tmp_path, "REV-9.findings.json", findings_doc("REV-9", evil, 1))
+    assert triage.main(["accuracy", str(tmp_path)]) == 0
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\\x1b" in out
+    report = accuracy.collect(tmp_path, triage.load)
+    md = accuracy.render_md(report)
+    assert "\x1b" not in md
+    rows = [line for line in md.splitlines() if line.startswith("| ada")]
+    assert len(rows) == 1 and "\\| fake \\| row" in rows[0]
+
+
+def test_mismatched_decision_record_skipped(tmp_path: Path, capsys) -> None:
+    sha = write_findings(tmp_path, "REV-3.findings.json", findings_doc("REV-3", "ada-model", 2))
+    # Decisions bound to the findings hash but naming another review: mismatch.
+    write_decisions(tmp_path, "REV-3.decisions.json", "REV-OTHER", sha, [
+        ("REV-3-F1", "accepted", {}),
+    ])
+    report = accuracy.collect(tmp_path, triage.load)
+    assert report["skipped_decision_records"] == 1
+    row = report["reviewers"][0]
+    assert row["accepted"] == 0 and row["undecided"] == 2
+    assert "Skipped 1 mismatched decision record(s)" in accuracy.render_table(report)
+    assert "Skipped 1 mismatched decision record(s)" in accuracy.render_md(report)
+    assert triage.main(["accuracy", str(tmp_path)]) == 0
+    assert "Skipped 1 mismatched" in capsys.readouterr().out

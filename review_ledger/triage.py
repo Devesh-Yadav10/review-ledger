@@ -1326,7 +1326,7 @@ def dispatch(args: argparse.Namespace) -> int:
             if args.json:
                 _atomic_write_text(args.json, json.dumps(report, ensure_ascii=False, indent=2) + "\n")
             if not args.md and not args.json:
-                sys.stdout.write(secrets.text(accuracy.render_table(report)))
+                sys.stdout.write(terminal_text(secrets.text(accuracy.render_table(report)), keep="\n"))
             return 0
         if cmd == "decide":
             fdoc, fsha = load(args.findings)

@@ -62,6 +62,7 @@ def collect(root: Path, load: Any) -> dict[str, Any]:
             kept = decisions_by_sha.get(key)
             if kept is None or len(doc["decisions"]) > len(kept["decisions"]):
                 decisions_by_sha[key] = doc
+    skipped = 0
     rows: dict[str, dict[str, Any]] = {}
     for sha, doc in findings_by_sha.items():
         row = rows.setdefault(doc["reader"], {
@@ -71,7 +72,10 @@ def collect(root: Path, load: Any) -> dict[str, Any]:
         newest: dict[str, Any] = {}
         record = decisions_by_sha.get(sha)
         if record is not None:
-            newest = decisions.match(record, doc, sha)
+            try:
+                newest = decisions.match(record, doc, sha)
+            except decisions.DecisionError:
+                skipped += 1  # mismatched record: skip it, findings stay undecided
         for finding in doc["findings"]:
             row["findings"] += 1
             entry = newest.get(finding["finding_id"])
@@ -94,7 +98,7 @@ def collect(root: Path, load: Any) -> dict[str, Any]:
             "share_right": (row["accepted"] / decided) if decided else None,
             "wilson95": list(interval) if interval else None,
         })
-    return {"reviewers": reviewers, "note": NOTE}
+    return {"reviewers": reviewers, "note": NOTE, "skipped_decision_records": skipped}
 
 
 def _share(row: dict[str, Any]) -> str:
@@ -116,6 +120,11 @@ def render_table(report: dict[str, Any]) -> str:
             f"{row['rejected']:>8} {row['duplicates']:>10} {row['undecided']:>9}  {_share(row)}"
         )
     lines += ["", report["note"]]
+    if report.get("skipped_decision_records"):
+        lines.append(
+            f"Skipped {report['skipped_decision_records']} mismatched decision record(s); "
+            "their findings count as undecided."
+        )
     return "\n".join(lines) + "\n"
 
 
@@ -127,10 +136,17 @@ def render_md(report: dict[str, Any]) -> str:
         "|---|---:|---:|---:|---:|---:|---|",
     ]
     for row in report["reviewers"]:
-        name = str(row["reviewer"]).replace("|", "\\|")
+        name = "".join(
+            ch if ch.isprintable() else " " for ch in str(row["reviewer"])
+        ).replace("|", "\\|")
         lines.append(
             f"| {name} | {row['findings']} | {row['accepted']} | {row['rejected']} | "
             f"{row['duplicates']} | {row['undecided']} | {_share(row)} |"
         )
     lines += ["", report["note"]]
+    if report.get("skipped_decision_records"):
+        lines.append(
+            f"Skipped {report['skipped_decision_records']} mismatched decision record(s); "
+            "their findings count as undecided."
+        )
     return "\n".join(lines) + "\n"
