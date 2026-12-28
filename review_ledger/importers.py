@@ -156,12 +156,13 @@ def build_document(
         if raw.get("in_reply_to_id") is not None:
             replies += 1
             continue
-        item = _parse_comment(raw, path, index)
-        if author is not None and item["login"] != author:
+        user = raw.get("user")
+        if author is not None and isinstance(user, dict) and user.get("login") != author:
             continue
-        if commit is not None and not item["commit_id"].lower().startswith(commit.lower()):
+        commit_id = raw.get("original_commit_id")
+        if commit is not None and isinstance(commit_id, str) and not commit_id.lower().startswith(commit.lower()):
             continue
-        items.append(item)
+        items.append(_parse_comment(raw, path, index))
     if not items:
         if author is not None and commit is not None:
             raise triage.FormatError(f"no comments by author {author!r} on commit {commit!r}")

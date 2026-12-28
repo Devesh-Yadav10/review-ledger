@@ -217,6 +217,138 @@ def test_noncomplete_text_does_not_satisfy_queue(tmp_path: Path, monkeypatch: py
     assert len(sent) == 2
 
 
+def crlf_clone(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, replies: list[dict],
+) -> tuple[Path, list[str]]:
+    """Commit the offline queue with LF endings and clone it with ``core.autocrlf=true``."""
+    source = tmp_path / "source"
+    _, sent = offline_queue(source, monkeypatch, replies)
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], check=True, capture_output=True)
+
+    git("-C", str(source), "init", "-q", "-b", "main")
+    git("-C", str(source), "add", "-A")
+    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.invalid"]
+    git("-C", str(source), *identity, "commit", "-qm", "one")
+    clone = tmp_path / "clone"
+    git("clone", "-q", "-c", "core.autocrlf=true", str(source), str(clone))
+    # The checkout has CRLF endings while Git stores LF, as on Windows by default.
+    assert b"\r\n" in (clone / "data/a.txt").read_bytes()
+    assert b"\r\n" in (clone / "reviews/queue/briefs/T1.md").read_bytes()
+    return clone, sent
+
+
+def test_git_dedup_skips_unchanged_crlf_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clone, sent = crlf_clone(tmp_path, monkeypatch, [RESPONSE])
+    assert run(clone, skip_same_as="HEAD") == 0
+    assert not sent
+    assert brief.same_as(clone, clone / "data/a.txt", "HEAD")
+
+
+def test_git_dedup_sends_changed_crlf_checkout_with_sent_bytes_recorded(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clone, sent = crlf_clone(tmp_path, monkeypatch, [RESPONSE])
+    attachment = clone / "data/a.txt"
+    attachment.write_bytes(b"second version\r\n")
+    assert not brief.same_as(clone, attachment, "HEAD")
+    assert run(clone, skip_same_as="HEAD") == 0
+    assert len(sent) == 1
+    answer = (clone / "reviews/queue/answers/T1.md").read_text()
+    assert "workspace_dirty: true" in answer
+    # The record keeps describing the CRLF bytes that were sent, not Git's LF blob.
+    assert digest(attachment) in answer
+
+
+def test_unchanged_crlf_checkout_is_not_reported_dirty(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clone, sent = crlf_clone(tmp_path, monkeypatch, [RESPONSE])
+    assert run(clone) == 0
+    assert len(sent) == 1
+    assert "workspace_dirty: false" in (clone / "reviews/queue/answers/T1.md").read_text()
+
+
+def test_git_dedup_skips_crlf_checkout_with_revision_head(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # --revision sends the stored blobs, so --skip-same-as compares stored bytes with stored bytes.
+    clone, sent = crlf_clone(tmp_path, monkeypatch, [RESPONSE])
+    assert run(clone, revision="HEAD", skip_same_as="HEAD") == 0
+    assert not sent
+
+
+def test_git_dedup_skips_lf_brief_written_on_an_autocrlf_machine(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A brief written locally keeps its LF bytes after "git add": Git calls it unchanged, so it is skipped.
+    _, sent = offline_queue(tmp_path, monkeypatch, [RESPONSE])
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    git("init", "-q", "-b", "main")
+    git("config", "core.autocrlf", "true")
+    git("add", "-A")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "one")
+    assert b"\r\n" not in (tmp_path / "reviews/queue/briefs/T1.md").read_bytes()
+    assert brief.same_as(tmp_path, tmp_path / "reviews/queue/briefs/T1.md", "HEAD")
+    assert run(tmp_path, skip_same_as="HEAD") == 0
+    assert not sent
+
+
+def test_git_dedup_skips_unchanged_crlf_probe_brief(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    source = tmp_path / "source"
+    put(source / "reviews/queue/briefs/P1.md", "---\nmode: probe\n---\n")
+
+    def git(*args: str) -> None:
+        subprocess.run(["git", *args], check=True, capture_output=True)
+
+    git("-C", str(source), "init", "-q", "-b", "main")
+    git("-C", str(source), "add", "-A")
+    git("-C", str(source), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
+        "commit", "-qm", "one")
+    clone = tmp_path / "clone"
+    git("clone", "-q", "-c", "core.autocrlf=true", str(source), str(clone))
+    assert b"\r\n" in (clone / "reviews/queue/briefs/P1.md").read_bytes()
+    sent: list[str] = []
+    monkeypatch.setattr(brief, "run_probe", lambda *a, **k: sent.append("probe") or 0)
+    assert run(clone, skip_same_as="HEAD") == 0
+    assert not sent
+
+
+def test_git_dedup_works_with_a_relative_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clone, _ = crlf_clone(tmp_path, monkeypatch, [RESPONSE])
+    monkeypatch.chdir(tmp_path)
+    data = brief._git_file(Path("clone"), "HEAD", Path("clone/data/a.txt"), None, checkout=True)
+    assert data == (clone / "data/a.txt").read_bytes()
+
+
+@pytest.mark.parametrize("autocrlf", ["true", "input", "false"])
+def test_same_as_keeps_a_file_stored_with_crlf_unchanged(tmp_path: Path, autocrlf: str) -> None:
+    def git(*args: str) -> None:
+        subprocess.run(["git", "-C", str(tmp_path), *args], check=True, capture_output=True)
+
+    stored = tmp_path / "crlf.txt"
+    stored.write_bytes(b"one\r\ntwo\r\n")
+    mixed = tmp_path / "mixed.txt"
+    mixed.write_bytes(b"one\r\ntwo\n")
+    git("init", "-q", "-b", "main")
+    git("config", "core.autocrlf", "false")
+    git("add", "-A")
+    git("-c", "user.name=Test", "-c", "user.email=test@example.invalid", "commit", "-qm", "one")
+    git("config", "core.autocrlf", autocrlf)
+    assert brief.same_as(tmp_path, stored, "HEAD")
+    assert brief.same_as(tmp_path, mixed, "HEAD")
+    stored.write_bytes(b"one\r\nthree\r\n")
+    assert not brief.same_as(tmp_path, stored, "HEAD")
+
+
 def test_git_dedup_uses_attachments_and_effective_config(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -429,3 +429,16 @@ def test_unmatched_opener_is_removed_and_the_text_after_it_kept(
 def test_readme_example_exists() -> None:
     readme = (Path(__file__).resolve().parent.parent / "README.md").read_text(encoding="utf-8")
     assert "triage import-comments" in readme
+
+
+def test_filters_skip_malformed_unselected_comments(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    other_author = comment(2, login="other")
+    del other_author["original_commit_id"]
+    other_commit = comment(3, commit=_COMMIT2)
+    del other_commit["body"]
+    rc, out, _ = import_run(
+        tmp_path, capsys, write_comments(tmp_path, [comment(1), other_author, other_commit]),
+        "--author", "coderabbitai[bot]", "--commit", _COMMIT[:7],
+    )
+    assert rc == 0
+    assert [f["finding_id"] for f in read_doc(out)["findings"]] == ["C1"]
