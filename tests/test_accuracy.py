@@ -183,3 +183,50 @@ def test_divergent_and_invalid_records_counted(tmp_path: Path) -> None:
     assert report["invalid_records"] == 1
     assert "Skipped 1 divergent decision record(s)" in accuracy.render_table(report)
     assert "Skipped 1 record(s) that fail validation" in accuracy.render_md(report)
+
+
+@pytest.mark.parametrize("option", ["--md", "--json"])
+def test_output_refuses_to_overwrite_an_invalid_record(
+    tmp_path: Path, option: str, capsys
+) -> None:
+    broken = tmp_path / "broken.json"
+    broken.write_text(json.dumps({"schema": "review-findings/1", "review_id": "REV-X"}) + "\n")
+    before = broken.read_bytes()
+    assert triage.main(["accuracy", str(tmp_path), option, str(broken)]) == 1
+    assert "must be distinct" in capsys.readouterr().err
+    assert broken.read_bytes() == before
+
+
+def test_output_same_file_under_another_name_refused(records: Path, capsys) -> None:
+    # A hard link (or a different-case spelling on macOS/Windows) resolves to
+    # another path but is the same file: samefile must catch it.
+    link = records / "alias.json"
+    link.hardlink_to(records / "REV-1.findings.json")
+    before = link.read_bytes()
+    assert triage.main(["accuracy", str(records), "--json", str(link)]) == 1
+    assert "must be distinct" in capsys.readouterr().err
+    assert link.read_bytes() == before
+
+
+def test_markdown_escapes_backslash_before_pipe(tmp_path: Path) -> None:
+    write_findings(tmp_path, "REV-8.findings.json", findings_doc("REV-8", "alice\\| 9 | 9", 1))
+    md = accuracy.render_md(accuracy.collect(tmp_path, triage.load))
+    rows = [line for line in md.splitlines() if line.startswith("| alice")]
+    assert len(rows) == 1
+    assert "alice\\\\\\| 9 \\| 9" in rows[0]
+
+
+def test_symlinked_input_folder_refused(records: Path, tmp_path: Path, capsys) -> None:
+    link = tmp_path / "linked"
+    link.symlink_to(records, target_is_directory=True)
+    assert triage.main(["accuracy", str(link)]) == 1
+    assert capsys.readouterr().err != ""
+
+
+def test_readme_mentioning_schema_not_invalid(tmp_path: Path) -> None:
+    (tmp_path / "README.md").write_text(
+        "# Records\n\nFindings use the review-findings/1 schema; decisions use "
+        "review-decisions/1.\n"
+    )
+    report = accuracy.collect(tmp_path, triage.load)
+    assert report["invalid_records"] == 0

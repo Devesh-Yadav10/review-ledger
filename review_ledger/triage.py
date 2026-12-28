@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import sys
 from collections.abc import Collection
@@ -1225,13 +1226,21 @@ def _check_distinct_outputs(
     outputs: Collection[tuple[str, Path | None]], inputs: Collection[Path]
 ) -> None:
     seen = {path.resolve() for path in inputs}
+    seen_paths = list(inputs)
     for label, output in outputs:
         if output is None:
             continue
         resolved = output.resolve()
-        if resolved in seen:
+        # samefile catches a different-case spelling of one file on
+        # case-insensitive filesystems, and hard links, where resolve differs.
+        same = resolved in seen or (
+            output.exists()
+            and any(other.exists() and os.path.samefile(output, other) for other in seen_paths)
+        )
+        if same:
             raise FormatError(f"{label} must be distinct from inputs and other outputs")
         seen.add(resolved)
+        seen_paths.append(output)
 
 
 def dispatch(args: argparse.Namespace) -> int:
@@ -1315,6 +1324,8 @@ def dispatch(args: argparse.Namespace) -> int:
             print(terminal_text(f"ok {args.path} {doc['schema']} {doc['review_id']} {n} items sha256 {sha}"))
             return 0
         if cmd == "accuracy":
+            # Refuse a symlinked input folder, as scan does.
+            args.dir = checked_path(args.dir)
             if not args.dir.is_dir():
                 raise FormatError(f"{args.dir}: not a folder")
             _check_distinct_outputs([("--md", args.md), ("--json", args.json)], [])

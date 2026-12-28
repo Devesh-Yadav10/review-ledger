@@ -18,6 +18,7 @@ whether the person who decided was right. It counts agreement with the recorded 
 from __future__ import annotations
 
 import math
+import re
 from pathlib import Path
 from typing import Any
 
@@ -66,10 +67,15 @@ def collect(
                 text = path.read_text(encoding="utf-8", errors="ignore")
             except OSError:
                 text = ""
-            if any(schema in text for schema in (
-                "review-findings/1", "review-checks/1", decisions.DECISIONS_SCHEMA
-            )):
+            # A mere mention of a schema name (a README) is not a record:
+            # claim means a "schema" field naming one of ours.
+            if re.search(
+                r'"schema"\s*:\s*"(?:review-findings/1|review-checks/1|'
+                + re.escape(decisions.DECISIONS_SCHEMA) + r')"', text
+            ):
                 invalid += 1
+                if inputs is not None:
+                    inputs.append(path)
             continue
         if inputs is not None:
             inputs.append(path)
@@ -190,7 +196,7 @@ def render_md(report: dict[str, Any]) -> str:
     for row in report["reviewers"]:
         name = "".join(
             ch if ch.isprintable() else " " for ch in str(row["reviewer"])
-        ).replace("|", "\\|")
+        ).replace("\\", "\\\\").replace("|", "\\|")
         lines.append(
             f"| {name} | {row['findings']} | {row['accepted']} | {row['rejected']} | "
             f"{row['duplicates']} | {row['undecided']} | {_share(row)} |"
