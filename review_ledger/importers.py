@@ -157,10 +157,14 @@ def build_document(
             replies += 1
             continue
         user = raw.get("user")
-        if author is not None and isinstance(user, dict) and user.get("login") != author:
+        if author is not None and (user is None or (isinstance(user, dict) and user.get("login") != author)):
             continue
         commit_id = raw.get("original_commit_id")
-        if commit is not None and isinstance(commit_id, str) and not commit_id.lower().startswith(commit.lower()):
+        if (
+            commit is not None
+            and isinstance(commit_id, str)
+            and not commit_id.lower().startswith(commit.lower())
+        ):
             continue
         items.append(_parse_comment(raw, path, index))
     if not items:

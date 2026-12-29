@@ -431,13 +431,17 @@ def test_readme_example_exists() -> None:
     assert "triage import-comments" in readme
 
 
-def test_filters_skip_malformed_unselected_comments(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_filters_skip_malformed_unselected_comments(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     other_author = comment(2, login="other")
     del other_author["original_commit_id"]
     other_commit = comment(3, commit=_COMMIT2)
     del other_commit["body"]
+    deleted_author = comment(4)
+    deleted_author["user"] = None
     rc, out, _ = import_run(
-        tmp_path, capsys, write_comments(tmp_path, [comment(1), other_author, other_commit]),
+        tmp_path, capsys, write_comments(tmp_path, [comment(1), other_author, other_commit, deleted_author]),
         "--author", "coderabbitai[bot]", "--commit", _COMMIT[:7],
     )
     assert rc == 0
