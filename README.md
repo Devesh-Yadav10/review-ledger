@@ -337,6 +337,25 @@ and escalation reasons. Repository-relative paths preserve line numbers and incl
 `none`, absolute paths and parent traversal produce results without a source location, so they
 cannot be annotated inline. The example records refer to fictional source files.
 
+## Import review comments of a pull request
+
+```bash
+gh api repos/OWNER/REPO/pulls/42/comments --paginate > comments.json
+review-ledger triage import-comments comments.json --id REV-042 --author "coderabbitai[bot]" -o REV-042.findings.json
+review-ledger triage check REV-042.findings.json
+```
+
+`triage import-comments` reads the saved paged output of `gh api .../pulls/N/comments --paginate` —
+either a single JSON list or several concatenated lists, one per page — and writes one
+`review-findings/1` record. Each finding is one comment classified by the rules on the issue:
+`finding_id` is `C` plus the comment's `id`, `file_line` is the path with `original_start_line` and
+`original_line` (the path alone for a whole-file comment), `claim` is the comment text with
+HTML comments and `<details>` blocks removed and whitespace shortened, and `patch` is the first
+`suggestion` block (else `null`). Replies are not findings; they are counted in the summary line.
+Without `--author` the comments must come from one author; without `--commit` they must come from
+one commit. `--severity` sets every finding's severity (default `medium`), and `--commit` picks one
+commit when the file spans more than one. An existing output file is never overwritten.
+
 ## Summary comment on a pull request
 
 ```bash
@@ -376,6 +395,7 @@ Run `review-ledger --version` to print the installed version, or pass `-h` to an
 | `review-ledger triage scan DIR...` | Scan directories, validate records, and pair checks and decisions with findings (pass answer/record dirs such as `reviews/queue/answers` or `examples/records`, not a parent dir mixing briefs or duplicate copies) | `--write` (writes `<checks-stem>.triage.md` beside checks; errors on filename collisions), `--known PATH` (allowlist kept outside the reviewed repository; none by default), `--summary-json PATH` (writes counts of validated records, paired triages, escalated items, known-invalid matches and errors as JSON; same containment and no-link checks as the Markdown reports; written even when records are invalid, not when the scan itself fails), `--escalate-severities critical,high,medium`, `--sample-size 1`; exits `1` on nonexistent/non-directory paths or invalid records |
 | `review-ledger triage answer PATH --id ID` | Strictly validate one expected answer (single last-in-file block for Markdown) | `--id ID` (required), `--commit SHA` (optional >= 7-char hex prefix for findings) |
 | `review-ledger triage comment REPORT...` | Post one summary comment of triage JSON reports on a pull request, and edit it on later runs | `--pr N` (required to post), `--ledger-url URL`, `--key default`, `--comment-author github-actions[bot]`, `--repo OWNER/NAME`, `--api-url URL`, `--dry-run` (prints, sends nothing); needs `GITHUB_TOKEN`; exits `3` when the token may not comment |
+| `review-ledger triage import-comments COMMENTS.JSON --id ID -o FILE` | Import the review comments of a pull request into a `review-findings/1` record | `--author NAME`, `--commit SHA`, `--severity critical\|high\|medium\|low\|info` (default `medium`) |
 | `review-ledger triage schema` | Print JSON Schema Draft 2020-12 definitions for `review-findings/1`, `review-checks/1` and `review-decisions/1` | `--schema all\|findings\|checks\|decisions` (default `all`), `--legacy` (optional unbound checks schema) |
 
 ## Configuration (`<queue>/config.json`)
