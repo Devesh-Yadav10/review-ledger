@@ -123,6 +123,9 @@ def test_name_and_host_stay_readable_when_the_value_is_redacted(line, kept):
         "password = " + "config.database2.userPassword",
         "api_key = " + "settings.OpenAI4Client.apiKeyValue",
         "token = self.fetch_access_token_from_cache()",
+        "self.token = " + "self.oauth2Client.accessToken",
+        "client.api_key = " + "settings.OpenAI4Client.apiKeyValue",
+        "    self.client.token = " + "self.oauth2Client.accessToken",
         "password: ${{ secrets.PYPI_PASSWORD }}",
         "PASSWORD=${DATABASE_PASSWORD_FROM_THE_VAULT}",
         "next_page_token = response.next_page_token",
@@ -170,6 +173,8 @@ def test_look_alikes_are_left_alone(line):
         lambda value: f"token = {value}",
         lambda value: f"password = {value}",
         lambda value: f"api_key = {value}",
+        lambda value: f"self.token = {value}",
+        lambda value: f"client.api_key = {value}",
     ],
 )
 def test_random_dotted_values_still_count(line):
@@ -183,7 +188,14 @@ def test_random_dotted_values_still_count(line):
 def test_code_shaped_literals_and_environment_values_still_count():
     value = ".".join(("settings", "OpenAI4Client", "apiKeyValue"))
     secrets = SecretFilter({})
-    for line in (f'password = "{value}"', f"TOKEN={value}", f"https://example.com/?token={value}"):
+    for line in (
+        f'password = "{value}"',
+        f"TOKEN={value}",
+        f"https://example.com/?token={value}",
+        f"https://example.com/?client.token={value}",
+        f'self.token = "{value}"',
+        f"self.TOKEN={value}",
+    ):
         with pytest.raises(BriefError, match="credential assignment"):
             secrets.check(line)
         assert value not in secrets.text(line)

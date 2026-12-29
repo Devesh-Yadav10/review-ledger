@@ -220,6 +220,20 @@ def _long_run(name: re.Match[str], text: str, quotes_before: int) -> re.Pattern[
     return _QUERY_RUN if in_query or not _ENV_NAME.fullmatch(text, begin, start - 1) else _JOINED_RUN
 
 
+def _code_target_boundary(text: str, start: int) -> bool:
+    """Recognize bare assignment names or dotted Python-style attribute targets."""
+    if start == 0 or text[start - 1].isspace():
+        return True
+    if text[start - 1] != ".":
+        return False
+    begin = start
+    while begin and (text[begin - 1].isalnum() or text[begin - 1] in "_."):
+        begin -= 1
+    return (begin == 0 or text[begin - 1].isspace()) and re.fullmatch(
+        r"(?:[A-Za-z_][A-Za-z0-9_]*\.)+", text[begin:start]
+    ) is not None
+
+
 def _checked_spans(text: str) -> list[tuple[int, int, str]]:
     """Find the values to refuse and redact as ``(start, end, rule)``, in order and not overlapping."""
     found: list[tuple[int, int, str]] = []
@@ -247,7 +261,7 @@ def _checked_spans(text: str) -> list[tuple[int, int, str]]:
         code_assignment = (
             left.endswith("=")
             and not left[:-1].strip().isupper()
-            and (name.start() == 0 or text[name.start() - 1].isspace())
+            and _code_target_boundary(text, name.start())
             and not any(count % 2 for count in quotes.values())
         )
         # The short run still decides too, so a longer one never hides what it finds.
