@@ -167,3 +167,37 @@ def test_cli_removes_partial_output_and_can_retry(tmp_path, capsys, monkeypatch,
         assert not out.exists()
     assert cli.main(args) == 0
     assert triage.validate(json.loads(out.read_text())) == "review-findings/1"
+
+@pytest.mark.parametrize(("statuses", "suppressed"), [
+    (["rejected"], 0),
+    (["underReview"], 0),
+    (["accepted"], 1),
+    (["rejected", "accepted"], 1),
+    ([None], 1),
+])
+def test_suppression_status(statuses, suppressed):
+    data = fixture()
+    result = data["runs"][0]["results"][0]
+    result["suppressions"] = [
+        {"kind": "inSource", **({"status": status} if status is not None else {})}
+        for status in statuses
+    ]
+    data["runs"][0]["results"] = [result]
+    doc, count, skipped = build_sarif_document(data, review_id="X", files=["safe.py"])
+    assert (count, skipped) == (suppressed, 0)
+    assert len(doc["findings"]) == 1 - suppressed
+
+
+def test_message_template_escaped_braces():
+    data = fixture()
+    driver = data["runs"][0]["tool"]["driver"]
+    driver["rules"][0]["messageStrings"]["m"]["text"] = "use {{x}} not {0}; {{1}}"
+    doc, *_ = build_sarif_document(data, review_id="X")
+    assert doc["findings"][0]["claim"] == "[R1] use {x} not input; {1}"
+
+
+def test_claim_length_limit():
+    data = fixture()
+    data["runs"][0]["results"][0]["message"] = {"text": "x" * 3000}
+    doc, *_ = build_sarif_document(data, review_id="X")
+    assert doc["findings"][0]["claim"] == ("[R1] " + "x" * 3000)[:1000] + "..."

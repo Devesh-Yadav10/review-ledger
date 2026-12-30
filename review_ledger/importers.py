@@ -435,7 +435,12 @@ def build_sarif_document(
     for i, raw in enumerate(_array(run.get("results", []), "results")):
         where = f"results[{i}]"
         result = _object(raw, where)
-        if result.get("suppressions"):
+        suppressions = _array(result.get("suppressions", []), where + ".suppressions")
+        if any(
+            _object(suppression, where + ".suppressions entry").get("status", "accepted")
+            not in ("rejected", "underReview")
+            for suppression in suppressions
+        ):
             suppressed += 1
             continue
         kind = result.get("kind", "fail")
@@ -464,19 +469,26 @@ def build_sarif_document(
                 raise triage.FormatError(f"{where}.message.arguments: expected strings")
 
             def substitute(match: re.Match[str], args=args, where=where) -> str:
+                if match.group(0) in ("{{", "}}"):
+                    return match.group(0)[0]
                 index = int(match.group(1))
                 if index >= len(args):
                     raise triage.FormatError(f"{where}.message: missing argument {index}")
                 return args[index]
 
-            claim = re.sub(r"\{(\d+)\}", substitute, template)
+            claim = re.sub(r"\{\{|\}\}|\{(\d+)\}", substitute, template)
         claim = _nonempty(claim, where + ".message.text")
+        claim = f"[{rule_id}] {claim}"
+        # Check before truncation so a secret cannot be hidden by the length limit.
+        SecretFilter().check(claim)
+        if len(claim) > _MAX_CLAIM_CHARS:
+            claim = claim[:_MAX_CLAIM_CHARS].rstrip() + "..."
         path, line = _sarif_location(result, run)
         if path is not None and line != "none" and path not in paths:
             paths.append(path)
         findings.append({
             "finding_id": f"F{len(findings) + 1:03d}", "file_line": line,
-            "severity": _LEVELS[level], "claim": f"[{rule_id}] {claim}",
+            "severity": _LEVELS[level], "claim": claim,
             "verdict": "question" if kind in ("open", "review") else "defect", "patch": None,
         })
     if not paths:
