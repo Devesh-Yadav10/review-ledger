@@ -37,7 +37,7 @@ Instead of trusting one AI review or reading every line of every model response,
 
 1. **Reviewer A finds issues.** You queue a Markdown review request (**brief**) with attached source files; `review-ledger` sends it to an LLM, stores the raw provider response and rendered Markdown under `<queue>/answers/`, and records SHA-256 hashes of the brief, attached files, and stored response. Reviewer A outputs a structured JSON list of issues (`review-findings/1`).
 2. **Reviewer B verifies each issue.** A second model independently checks Reviewer A's claims against the same source files and emits a structured JSON verification record (`review-checks/1`).
-3. **Triage filters what a human must read.** `review-ledger triage` pairs the two records and surfaces only disagreements, unchecked items, high-severity unverifiable claims, decision-relevant items, new findings raised by Reviewer B, and a **deterministic SHA-256-seeded random spot-check** of the findings that would otherwise be accepted (repeatable audit sampling that uses the SHA-256 hash of the findings file to pick the same subset of findings every time for human inspection).
+3. **Triage filters what a human must read.** `review-ledger triage` pairs the two records and surfaces only disagreements, unchecked items, critical and high findings even when both models agree, unverifiable claims from medium up, decision-relevant items, new findings raised by Reviewer B, and a **deterministic SHA-256-seeded random spot-check** of the findings that would otherwise be accepted (repeatable audit sampling that uses the SHA-256 hash of the findings file to pick the same subset of findings every time for human inspection).
 
 ## What it does
 
@@ -145,7 +145,7 @@ The first command prints this report (also saved at [`examples/answers/CHK-001.t
 
 **How to read it:** the rows under `Escalated` are for you, and the last column says why. `Accepted` rows are findings on
 which both models agree; nobody has verified them. `Unverified` rows are minor claims the checker could not check. The
-sample is small, so most of it is escalated. In a longer review, agreed findings that the spot-check does not draw move
+sample is small, so most of it is escalated. In a longer review, agreed medium, low and info findings that the spot-check does not draw move
 to `Accepted`, and that is the reading you save.
 
 > Note: `accepted` counts only `agree` findings that were **not** escalated. This sample has two `agree` verdicts and both go to a person: `REV-001-F4` because `decision_relevant` is `true`, and `REV-001-F2` because the spot-check drew it as the only finding that would otherwise be accepted. So the 4 findings split into `0` accepted, `1` disputed, `1` not verifiable, `0` unchecked, and `2` agreed-but-escalated (`4` escalated in total, including the checker's new finding `CHK-001-N1`). With more agreed findings, those the spot-check does not draw are listed under `Accepted`.

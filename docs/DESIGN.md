@@ -147,6 +147,7 @@ Markdown records often include Python code blocks, execution output (`text`), or
 A finding is escalated for human review if any of the following hold:
 - Checker verdict is `disagree` or the finding was `unchecked`.
 - Checker verdict is `cannot_verify` and the finding's severity is in `escalation_severities` (default `critical`, `high`, `medium`; configurable via `--escalate-severities`).
+- Checker verdict is `agree` and the finding's severity is `critical` or `high`. `--escalate-severities` does not change this.
 - `decision_relevant` is `true`.
 - It is selected by the deterministic SHA-256-seeded spot-check, which draws only from the findings the checker agreed with and no other rule escalated — repeatable audit sampling that uses the SHA-256 hash of the findings file (`1 + int(sha[:8], 16) % n` for the first pick, where `n` is the number of those findings) to pick the same subset of findings every time (`--sample-size`, default `1`).
 - All `new_findings` raised by the checker are escalated.
@@ -157,7 +158,7 @@ In rendered Markdown:
 - `## Unverified (not escalated)` lists any low-severity `cannot_verify` findings that were not escalated, ensuring unverified items are never mislabelled as accepted.
 - Header and table fields collapse whitespace/newlines and escape pipe characters so untrusted metadata cannot inject Markdown headings or break table structure.
 
-Two readers agreeing is not proof, so a `critical` finding is escalated even when the checker answers `agree`; it never counts as accepted. When `--sample-size 0` turns the spot-check off and the review has findings, the report says so in its header, so a reader can tell that no agreed finding was sampled. The header also says when there was no accepted finding to sample.
+Two readers agreeing is not proof, so a `critical` or `high` finding is escalated even when the checker answers `agree`; it never counts as accepted. The spot-check therefore draws from agreed `medium`, `low` and `info` findings only. When `--sample-size 0` turns the spot-check off and the review has findings, the report says so in its header, so a reader can tell that no agreed finding was sampled. The header also says when there was no accepted finding to sample.
 
 ### SHA-256 known-invalid allowlist
 
