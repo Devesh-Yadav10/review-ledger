@@ -458,7 +458,9 @@ def register_subparser(subparsers: argparse._SubParsersAction[argparse.ArgumentP
         "--focus", default=DEFAULT_FOCUS, metavar="TEXT", help=f"what to look for (default: {DEFAULT_FOCUS})",
     )
     p_new.add_argument(
-        "--provider", help=f"provider of both briefs (default: from config.json, or {DEFAULT_PROVIDER})",
+        "--provider",
+        help="provider of both briefs, or of the first one with --checker-provider "
+        f"(default: from config.json, or {DEFAULT_PROVIDER})",
     )
     p_new.add_argument(
         "--checker-provider", metavar="PROVIDER",
