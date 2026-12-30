@@ -1,0 +1,116 @@
+"""Offline SARIF import regression coverage."""
+import json
+from pathlib import Path
+
+import pytest
+
+from review_ledger import cli, triage
+from review_ledger._sarif import render_sarif
+from review_ledger.importers import build_sarif_document
+
+
+def location(uri, start=2, end=4):
+    return {"physicalLocation": {
+        "artifactLocation": {"uri": uri}, "region": {"startLine": start, "endLine": end},
+    }}
+
+
+def fixture():
+    return {"version": "2.1.0", "runs": [{
+        "tool": {"driver": {"name": "Scanner", "semanticVersion": "1.2",
+                            "rules": [{"id": "R1", "defaultConfiguration": {"level": "error"},
+                                       "messageStrings": {"m": {"text": "Check {0}"}}}]}},
+        "versionControlProvenance": [{"revisionId": "a" * 40}],
+        "results": [
+            {"ruleId": "R1", "message": {"id": "m", "arguments": ["input"]},
+             "locations": [location("src/a%20b.py")]},
+            {"ruleId": "R2", "kind": "open", "level": "note", "message": {"text": "Question"},
+             "locations": [location("src/c.py", 5, 5)]},
+            {"ruleId": "R3", "kind": "review", "level": "none", "message": {"text": "Review"},
+             "locations": [location("%2e%2e/private.py")]},
+            {"ruleId": "R4", "kind": "pass"},
+            {"ruleId": "R5", "kind": "notApplicable"},
+            {"ruleId": "R6", "kind": "informational"},
+            {"ruleId": "R7", "suppressions": [{"kind": "external"}]},
+            {"ruleId": "R8", "message": {"text": "No location"}},
+        ],
+    }]}
+
+
+def test_import_mapping_and_summary():
+    doc, suppressed, skipped = build_sarif_document(fixture(), review_id="REV-1", files=["extra.py"])
+    assert (suppressed, skipped) == (1, 3)
+    assert doc == {
+        "schema": "review-findings/1", "review_id": "REV-1", "reader": "Scanner 1.2",
+        "subject": {"commit": "a" * 40, "files": ["extra.py", "src/a b.py", "src/c.py"]},
+        "findings": [
+            {"finding_id": "F001", "file_line": "src/a b.py:2-4", "severity": "high",
+             "claim": "[R1] Check input", "verdict": "defect", "patch": None},
+            {"finding_id": "F002", "file_line": "src/c.py:5", "severity": "low",
+             "claim": "[R2] Question", "verdict": "question", "patch": None},
+            {"finding_id": "F003", "file_line": "none", "severity": "info",
+             "claim": "[R3] Review", "verdict": "question", "patch": None},
+            {"finding_id": "F004", "file_line": "none", "severity": "medium",
+             "claim": "[R8] No location", "verdict": "defect", "patch": None},
+        ],
+    }
+
+
+def test_cli_refuses_overwrite_and_accepts_run(tmp_path: Path, capsys):
+    data = fixture()
+    data["runs"] *= 2
+    src = tmp_path / "input.sarif"
+    src.write_text(json.dumps(data))
+    out = tmp_path / "findings.json"
+    args = ["triage", "import", str(src), "--id", "REV-2", "-o", str(out)]
+    assert cli.main(args) == 1
+    assert "--run" in capsys.readouterr().err
+    assert cli.main([*args, "--run", "2", "--reader", "Override", "--commit", "abc1234"]) == 0
+    assert "1 suppressed" in capsys.readouterr().out
+    before = out.read_bytes()
+    doc = json.loads(before)
+    assert doc["reader"] == "Override"
+    assert doc["subject"]["commit"] == "abc1234"
+    assert cli.main([*args, "--run", "1"]) == 1
+    assert out.read_bytes() == before
+    assert cli.main(["triage", "check", str(out)]) == 0
+
+
+@pytest.mark.parametrize("uri", ["/abs.py", "file:///a.py", "C:/x.py", "%2e%2e/x.py", "a%00.py"])
+def test_unsafe_locations(uri):
+    data = fixture()
+    data["runs"][0]["results"] = [{"ruleId": "R", "message": {"text": "bad"}, "locations": [location(uri)]}]
+    doc, *_ = build_sarif_document(data, review_id="X", files=["safe.py"])
+    assert doc["findings"][0]["file_line"] == "none"
+    assert doc["subject"]["files"] == ["safe.py"]
+
+
+def test_rendered_report_roundtrip():
+    report = {"rows": [
+        {"finding_id": "A", "severity": "high", "finding_verdict": "defect",
+         "file_line": "src/a.py:2-4", "claim": "Fix", "check": "agree", "escalated": False},
+        {"finding_id": "B", "severity": "low", "finding_verdict": "defect",
+         "file_line": "src/b.py:6", "claim": "Fix", "check": "agree", "escalated": False},
+    ], "new_findings": []}
+    doc, *_ = build_sarif_document(json.loads(render_sarif(report)), review_id="X", commit="abcdef0")
+    assert [(f["file_line"], f["severity"]) for f in doc["findings"]] == [
+        ("src/a.py:2-4", "high"), ("src/b.py:6", "low"),
+    ]
+    assert triage.validate(doc) == "review-findings/1"
+
+
+@pytest.mark.parametrize("data", ["not json", "{}", '{"version":"2.1.0","runs":[]}'])
+def test_bad_cli_inputs(tmp_path, capsys, data):
+    p = tmp_path / "bad.sarif"
+    p.write_text(data)
+    out = tmp_path / "findings.json"
+    assert cli.main(["triage", "import", str(p), "--id", "X", "-o", str(out)]) == 1
+    assert "error:" in capsys.readouterr().err
+    assert not out.exists()
+
+
+def test_missing_message():
+    data = fixture()
+    del data["runs"][0]["results"][0]["message"]
+    with pytest.raises(triage.FormatError, match=r"results\[0\].message"):
+        build_sarif_document(data, review_id="X")
