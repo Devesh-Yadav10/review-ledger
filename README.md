@@ -238,6 +238,16 @@ cat reviews/queue/answers/CHK-001.triage.md
 - **What to look for:** `--focus "lost updates and race conditions"` replaces the default question. You can also edit the briefs.
 - **The policy** approves exactly these files and the first answer. It never goes into the repository, and an existing file is
   not replaced. Without `--policy` the command prints it, so that you can save it yourself.
+- **Two companies:** a model of another company is less likely to share the first one's blind spots, so its
+  agreement says more.
+  `--checker-provider grok` sends the second brief there, with a policy file of its own:
+
+  ```bash
+  review-ledger brief new src/cart.py --checker-provider grok \
+    --policy ~/cart-review.json --checker-policy ~/cart-check.json
+  ```
+
+  The command prints the two runs with the right file for each. You need both API keys.
 - **The commit:** the briefs name the current commit, so files with changes that are not committed are refused.
   `--allow-dirty` accepts them.
 - **The next review** gets the next free number, here `REV-002` and `CHK-002`. No brief or answer is ever replaced.
@@ -385,7 +395,7 @@ Run `review-ledger --version` to print the installed version, or pass `-h` to an
 
 | Command | Purpose | Key flags and defaults |
 |---|---|---|
-| `review-ledger brief new FILE...` | Write both briefs and the policy for a review of these files; sends nothing | `--root .`, `--queue reviews/queue`, `--policy PATH` (a new file outside the repository; printed without it), `--focus TEXT`, `--provider gemini\|grok` (default: from `config.json`, or `gemini`), `--allow-dirty` |
+| `review-ledger brief new FILE...` | Write both briefs and the policy for a review of these files; sends nothing | `--root .`, `--queue reviews/queue`, `--policy PATH` (a new file outside the repository; printed without it), `--focus TEXT`, `--provider gemini\|grok` (default: from `config.json`, or `gemini`), `--checker-provider gemini\|grok` (default: the same) with `--checker-policy PATH`, `--allow-dirty` |
 | `review-ledger brief run` | Send unanswered briefs in `<queue>/briefs/` | `--root .`, `--queue reviews/queue`, `--max 3`, `--only ID`, `--skip-same-as REF`, `--budget-minutes 40`, `--max-tokens-per-run N`, `--max-cost-usd USD`, `--provider gemini\|grok`, `--model ID`, `--config PATH`, `--policy PATH`, `--revision REF`, `--output-dir PATH` |
 | `review-ledger brief probe` | List accessible models and test text + code execution (needs only the provider's API key) | `--provider gemini\|grok` (default `gemini`), `--extra-model ID` (repeatable), `--budget-minutes 40`, `--out-dir DIR`, `--id ID`, `--json` |
 | `review-ledger triage check PATH...` | Validate one or more Markdown or `.json` records | Positional `paths` (`review-findings/1`, `review-checks/1` or, as `.json`, `review-decisions/1`) |
