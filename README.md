@@ -238,7 +238,7 @@ cat reviews/queue/answers/CHK-001.triage.md
 - **What to look for:** `--focus "lost updates and race conditions"` replaces the default question. You can also edit the briefs.
 - **The policy** approves exactly these files and the first answer. It never goes into the repository, and an existing file is
   not replaced. Without `--policy` the command prints it, so that you can save it yourself.
-- **Two companies:** a model of another company is less likely to share the first one's blind spots, so its
+- **Two companies** (new in 0.6.0): a model of another company is less likely to share the first one's blind spots, so its
   agreement says more.
   `--checker-provider grok` sends the second brief there, with a policy file of its own:
 
@@ -280,6 +280,17 @@ This adds to `REV-001.decisions.json` beside the answer; commit that file too. I
 overwritten, and the newest decision counts. `triage scan` refuses the decisions if the answer they belong to has changed.
 [The format and its reasons](https://github.com/javadzareei/review-ledger/blob/main/docs/DESIGN.md#decisions-of-a-person-review-decisions1)
 are in the design notes, and [`examples/records/REV-001.decisions.json`](https://github.com/javadzareei/review-ledger/blob/main/examples/records/REV-001.decisions.json) is a small example.
+
+**How often was each reviewer right?** (new in 0.6.0)
+
+```bash
+review-ledger triage accuracy reviews/queue/answers
+```
+
+This prints one line per reviewer: how many findings were accepted, rejected, duplicates or still undecided, and the share that
+was right among the decided ones, with a 95 % range, because 3 of 4 and 75 of 100 are not the same evidence. It says nothing about
+faults that nobody found. Keep one decision record for each findings file: when two of them disagree, the report says so under the
+table.
 
 **Probing available models:**
 
@@ -349,6 +360,8 @@ cannot be annotated inline. The example records refer to fictional source files.
 
 ## Import review comments of a pull request
 
+New in 0.6.0: the comments that another reviewer left on a pull request become a findings record.
+
 ```bash
 gh api repos/OWNER/REPO/pulls/42/comments --paginate > comments.json
 review-ledger triage import-comments comments.json --id REV-042 --author "coderabbitai[bot]" -o REV-042.findings.json
@@ -405,6 +418,7 @@ Run `review-ledger --version` to print the installed version, or pass `-h` to an
 | `review-ledger triage scan DIR...` | Scan directories, validate records, and pair checks and decisions with findings (pass answer/record dirs such as `reviews/queue/answers` or `examples/records`, not a parent dir mixing briefs or duplicate copies) | `--write` (writes `<checks-stem>.triage.md` beside checks; errors on filename collisions), `--known PATH` (allowlist kept outside the reviewed repository; none by default), `--summary-json PATH` (writes counts of validated records, paired triages, escalated items, known-invalid matches and errors as JSON; same containment and no-link checks as the Markdown reports; written even when records are invalid, not when the scan itself fails), `--escalate-severities critical,high,medium`, `--sample-size 1`; exits `1` on nonexistent/non-directory paths or invalid records |
 | `review-ledger triage answer PATH --id ID` | Strictly validate one expected answer (single last-in-file block for Markdown) | `--id ID` (required), `--commit SHA` (optional >= 7-char hex prefix for findings) |
 | `review-ledger triage comment REPORT...` | Post one summary comment of triage JSON reports on a pull request, and edit it on later runs | `--pr N` (required to post), `--ledger-url URL`, `--key default`, `--comment-author github-actions[bot]`, `--repo OWNER/NAME`, `--api-url URL`, `--dry-run` (prints, sends nothing); needs `GITHUB_TOKEN`; exits `3` when the token may not comment |
+| `review-ledger triage accuracy DIR` | Show how often each reviewer was right, from the decisions recorded below a folder | `--md PATH`, `--json PATH` (write the result there instead of printing it) |
 | `review-ledger triage import-comments COMMENTS.JSON --id ID -o FILE` | Import the review comments of a pull request into a `review-findings/1` record | `--author NAME`, `--commit SHA`, `--severity critical\|high\|medium\|low\|info` (default `medium`) |
 | `review-ledger triage schema` | Print JSON Schema Draft 2020-12 definitions for `review-findings/1`, `review-checks/1` and `review-decisions/1` | `--schema all\|findings\|checks\|decisions` (default `all`), `--legacy` (optional unbound checks schema) |
 
