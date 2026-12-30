@@ -57,6 +57,7 @@ Files listed under `attach:` are validated before reading:
 - The briefs name the resolved `HEAD`. A file that differs from it is refused unless `--allow-dirty` is given; bytes that differ only because Git converts them (line endings, filters) do not count.
 - `NNN` is one higher than every number in `briefs/`, `answers/` and `answers/.runs/`. All files are created exclusively, so nothing is replaced, and a failure removes the files of that call.
 - The policy is a person's approval. It is written only to a place that the person names, outside the Git work tree, and printed otherwise. It approves the reviewed files and the first answer, which the second brief attaches.
+- `--checker-provider` sends the second brief to another provider. A policy is for one provider, so each brief then gets its own, and the policy of the first one does not approve the answer, which only the second brief attaches. Both places are named (`--policy` and `--checker-policy`) or neither, so that no approval is printed where it could be missed.
 - When the files leave too little room for that answer, the second brief raises `attach_max_chars` by 100,000.
 - The text of both briefs is the same as in `examples/briefs/`; a test compares them.
 
