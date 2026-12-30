@@ -114,3 +114,56 @@ def test_missing_message():
     del data["runs"][0]["results"][0]["message"]
     with pytest.raises(triage.FormatError, match=r"results\[0\].message"):
         build_sarif_document(data, review_id="X")
+
+
+@pytest.mark.parametrize("bad_run", [None, {}, {"tool": {"driver": []}}])
+def test_explicit_run_ignores_malformed_unselected_run(bad_run):
+    data = fixture()
+    data["runs"].insert(0, bad_run)
+    with pytest.raises(triage.FormatError, match=r"choose --run N \(1: \?, 2: Scanner\)"):
+        build_sarif_document(data, review_id="X")
+    doc, *_ = build_sarif_document(data, review_id="X", run_number=2)
+    assert doc["reader"] == "Scanner 1.2"
+    with pytest.raises(triage.FormatError, match=r"runs\[0\]"):
+        build_sarif_document(data, review_id="X", run_number=1)
+
+
+@pytest.mark.parametrize("failure", ["write", "close"])
+def test_cli_removes_partial_output_and_can_retry(tmp_path, capsys, monkeypatch, failure):
+    src = tmp_path / "input.sarif"
+    src.write_text(json.dumps(fixture()))
+    out = tmp_path / "findings.json"
+    args = ["triage", "import", str(src), "--id", "X", "-o", str(out)]
+    original_open = Path.open
+
+    class FailingOutput:
+        def __init__(self, handle):
+            self.handle = handle
+
+        def __enter__(self):
+            return self
+
+        def write(self, text):
+            if failure == "write":
+                self.handle.write(text[:20])
+                raise OSError("simulated write failure")
+            return self.handle.write(text)
+
+        def __exit__(self, exc_type, exc, traceback):
+            self.handle.close()
+            if failure == "close":
+                raise OSError("simulated close failure")
+
+    def failing_open(path, mode="r", *args, **kwargs):
+        handle = original_open(path, mode, *args, **kwargs)
+        if path == out and mode == "x":
+            return FailingOutput(handle)
+        return handle
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", failing_open)
+        assert cli.main(args) == 1
+        assert f"simulated {failure} failure" in capsys.readouterr().err
+        assert not out.exists()
+    assert cli.main(args) == 0
+    assert triage.validate(json.loads(out.read_text())) == "review-findings/1"

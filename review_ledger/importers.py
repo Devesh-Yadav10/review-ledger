@@ -394,18 +394,21 @@ def build_sarif_document(
     runs = _array(top.get("runs"), "SARIF.runs")
     if not runs:
         raise triage.FormatError("SARIF.runs: no runs")
-    drivers = [
-        _object(_object(_object(run, f"runs[{i}]").get("tool"), f"runs[{i}].tool").get("driver"),
-                f"runs[{i}].tool.driver")
-        for i, run in enumerate(runs)
-    ]
     if run_number is None and len(runs) > 1:
-        names = ", ".join(f"{i + 1}: {driver.get('name', '?')}" for i, driver in enumerate(drivers))
-        raise triage.FormatError(f"several SARIF runs, choose --run N ({names})")
+        names = []
+        for i, candidate in enumerate(runs, start=1):
+            tool = candidate.get("tool") if isinstance(candidate, dict) else None
+            driver = tool.get("driver") if isinstance(tool, dict) else None
+            name = driver.get("name") if isinstance(driver, dict) else None
+            names.append(f"{i}: {name if isinstance(name, str) and name.strip() else '?'}")
+        raise triage.FormatError(f"several SARIF runs, choose --run N ({', '.join(names)})")
     selected = 1 if run_number is None else run_number
     if not 1 <= selected <= len(runs):
         raise triage.FormatError(f"--run must be between 1 and {len(runs)}")
-    run, driver = runs[selected - 1], drivers[selected - 1]
+    where = f"runs[{selected - 1}]"
+    run = _object(runs[selected - 1], where)
+    tool = _object(run.get("tool"), where + ".tool")
+    driver = _object(tool.get("driver"), where + ".tool.driver")
     if reader is None:
         reader = _nonempty(driver.get("name"), "tool.driver.name")
         version = driver.get("semanticVersion") or driver.get("version")
@@ -513,8 +516,14 @@ def dispatch_sarif(args: argparse.Namespace) -> int:
         out.parent.mkdir(parents=True, exist_ok=True)
         text = json.dumps(doc, ensure_ascii=False, indent=2) + "\n"
         # Exclusive creation also prevents an accidental concurrent overwrite.
-        with out.open("x", encoding="utf-8") as handle:
-            handle.write(text)
+        handle = out.open("x", encoding="utf-8")
+        try:
+            with handle:
+                handle.write(text)
+        except BaseException:
+            # Only remove a file we successfully created, including on flush or close failure.
+            out.unlink(missing_ok=True)
+            raise
         print(terminal_text(
             f"imported {len(doc['findings'])} findings from {doc['reader']} "
             f"({suppressed + skipped} results skipped: {suppressed} suppressed, {skipped} pass/non-finding)"
