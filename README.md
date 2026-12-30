@@ -289,8 +289,8 @@ review-ledger triage accuracy reviews/queue/answers
 
 This prints one line per reviewer: how many findings were accepted, rejected, duplicates or still undecided, and the share that
 was right among the decided ones, with a 95 % range, because 3 of 4 and 75 of 100 are not the same evidence. It says nothing about
-faults that nobody found. Keep one decision record for each findings file: when two of them disagree, the report says so under the
-table.
+faults that nobody found. Keep one decision record for each findings file: when two of them disagree, the longer one
+counts, and a line under the table says how many were left out.
 
 **Probing available models:**
 
