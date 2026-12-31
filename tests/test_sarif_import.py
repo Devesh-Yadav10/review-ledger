@@ -224,6 +224,8 @@ def test_extension_rule_reference(reference):
 
 @pytest.mark.parametrize("reference", [
     {"ruleId": "R1/1", "ruleIndex": 0},
+    {"ruleId": "R1/1", "ruleIndex": 0, "rule": {"index": -1}},
+    {"ruleId": None, "rule": {"id": "R1/1", "index": 0}},
     {"rule": {"id": "R1/1", "index": 0}},
 ])
 def test_driver_rule_index_with_sub_id(reference):

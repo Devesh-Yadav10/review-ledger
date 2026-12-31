@@ -459,8 +459,12 @@ def build_sarif_document(
                     _object(entry, f"tool.extensions[{component_index}].rules[{j}]")
                     for j, entry in enumerate(_array(extension.get("rules", []), "extension.rules"))
                 ]
-        rule_id = result.get("ruleId", descriptor.get("id"))
-        index = descriptor.get("index", result.get("ruleIndex"))
+        rule_id = result.get("ruleId")
+        if rule_id is None:
+            rule_id = descriptor.get("id")
+        index = descriptor.get("index")
+        if index is None or index == -1:
+            index = result.get("ruleIndex")
         rule = {}
         if type(index) is int and 0 <= index < len(component_rules):
             rule = component_rules[index]
