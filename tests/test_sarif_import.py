@@ -201,3 +201,46 @@ def test_claim_length_limit():
     data["runs"][0]["results"][0]["message"] = {"text": "x" * 3000}
     doc, *_ = build_sarif_document(data, review_id="X")
     assert doc["findings"][0]["claim"] == ("[R1] " + "x" * 3000)[:1000] + "..."
+
+
+@pytest.mark.parametrize("reference", [
+    {"rule": {"id": "extension-rule", "index": 0, "toolComponent": {"index": 0}}},
+    {"ruleId": "extension-rule", "rule": {"toolComponent": {"index": 0}}},
+    {"rule": {"index": 0, "toolComponent": {"index": 0}}},
+])
+def test_extension_rule_reference(reference):
+    data = fixture()
+    run = data["runs"][0]
+    run["tool"]["extensions"] = [{"name": "Pack", "rules": [{
+        "id": "extension-rule", "defaultConfiguration": {"level": "note"},
+        "messageStrings": {"m": {"text": "Pack {0}"}},
+    }]}]
+    run["results"] = [{**reference, "message": {"id": "m", "arguments": ["input"]},
+                       "locations": [location("src/a.py")]}]
+    doc, *_ = build_sarif_document(data, review_id="X")
+    assert doc["findings"][0]["severity"] == "low"
+    assert doc["findings"][0]["claim"] == "[extension-rule] Pack input"
+
+
+@pytest.mark.parametrize("reference", [
+    {"ruleId": "R1/1", "ruleIndex": 0},
+    {"rule": {"id": "R1/1", "index": 0}},
+])
+def test_driver_rule_index_with_sub_id(reference):
+    data = fixture()
+    data["runs"][0]["results"] = [{**reference, "message": {"text": "Sub-rule"},
+                                   "locations": [location("src/a.py")]}]
+    doc, *_ = build_sarif_document(data, review_id="X")
+    assert doc["findings"][0]["severity"] == "high"
+    assert doc["findings"][0]["claim"] == "[R1/1] Sub-rule"
+
+
+@pytest.mark.parametrize("status", [None, "Rejected", "unknown", 123, []])
+def test_unknown_suppression_status_keeps_finding(status):
+    data = fixture()
+    result = data["runs"][0]["results"][0]
+    result["suppressions"] = [{"kind": "inSource", "status": status}]
+    data["runs"][0]["results"] = [result]
+    doc, count, skipped = build_sarif_document(data, review_id="X")
+    assert (count, skipped) == (0, 0)
+    assert len(doc["findings"]) == 1

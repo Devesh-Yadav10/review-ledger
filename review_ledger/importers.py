@@ -429,7 +429,7 @@ def build_sarif_document(
             paths.append(path)
     rules = _array(driver.get("rules", []), "tool.driver.rules")
     rules = [_object(rule, f"tool.driver.rules[{i}]") for i, rule in enumerate(rules)]
-    rule_by_id = {rule["id"]: rule for rule in rules if isinstance(rule.get("id"), str)}
+    extensions = _array(tool.get("extensions", []), "tool.extensions")
     findings: list[dict[str, Any]] = []
     suppressed = skipped = 0
     for i, raw in enumerate(_array(run.get("results", []), "results")):
@@ -438,7 +438,7 @@ def build_sarif_document(
         suppressions = _array(result.get("suppressions", []), where + ".suppressions")
         if any(
             _object(suppression, where + ".suppressions entry").get("status", "accepted")
-            not in ("rejected", "underReview")
+            == "accepted"
             for suppression in suppressions
         ):
             suppressed += 1
@@ -447,12 +447,28 @@ def build_sarif_document(
         if kind in ("pass", "notApplicable", "informational"):
             skipped += 1
             continue
-        rule_id = result.get("ruleId")
-        index = result.get("ruleIndex")
-        if rule_id is None and type(index) is int and 0 <= index < len(rules):
-            rule_id = rules[index].get("id")
+        descriptor = _object(result.get("rule", {}), where + ".rule")
+        component = _object(descriptor.get("toolComponent", {}), where + ".rule.toolComponent")
+        component_index = component.get("index", -1)
+        component_rules = rules
+        if component_index != -1:
+            component_rules = []
+            if type(component_index) is int and 0 <= component_index < len(extensions):
+                extension = _object(extensions[component_index], f"tool.extensions[{component_index}]")
+                component_rules = [
+                    _object(entry, f"tool.extensions[{component_index}].rules[{j}]")
+                    for j, entry in enumerate(_array(extension.get("rules", []), "extension.rules"))
+                ]
+        rule_id = result.get("ruleId", descriptor.get("id"))
+        index = descriptor.get("index", result.get("ruleIndex"))
+        rule = {}
+        if type(index) is int and 0 <= index < len(component_rules):
+            rule = component_rules[index]
+        elif isinstance(rule_id, str):
+            rule = next((entry for entry in component_rules if entry.get("id") == rule_id), {})
+        if rule_id is None:
+            rule_id = rule.get("id")
         rule_id = _nonempty(rule_id, where + ".ruleId")
-        rule = rule_by_id.get(rule_id, {})
         config = _object(rule.get("defaultConfiguration", {}), where + ".defaultConfiguration")
         level = result.get("level", config.get("level", "warning"))
         if not isinstance(level, str) or level not in _LEVELS:
